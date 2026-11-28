@@ -1,6 +1,6 @@
 # Flight Simulator
 
-A 2D browser flight simulator: top view + side view of one plane, real geography, ATC radio as gameplay. TypeScript (strict), Vite, Canvas 2D, Vitest. No UI framework, few dependencies. Phase B ("Move a plane"), C1 to C3 (thrust, drag, weight, lift, stall, banked turns) are built; C4 (takeoff and ground roll), C4B (takeoff HUD, V-speeds, gear, ground zoom) C5 (touchdown check, brakes, landing) and C6 (flaps, gear warning) are built; D1 to D4 (the whole panel and the autopilot; V/S scale decision still open) are built; E1 to E3 (the Mid-Atlantic map, DCA and PHL, route line) E5 (city districts, highways, solid buildings), E5B (housing density levels), the E6 landmarks, E6B.1 to E6B.2E (two towns in two size classes, with houses, six kinds of kit piece each and piece rules), E6B.3 and E6B.4 (the Salisbury airport: ground, runway, taxiway, starts and buildings), E7.0 to E7.10 (airports shaped by ground polygons, two runways at PHL, taxiways, gates and airport buildings, condensed layouts) and E8 (sun and shadows) are built; next is your look at E6B by hand, then E4 and the by-hand checks of E7; see `docs/ARCHITECTURE.md` §14.
+A 2D browser flight simulator: top view + side view of one plane, real geography, ATC radio as gameplay. TypeScript (strict), Vite, Canvas 2D, Vitest. No UI framework, few dependencies. What is built and what is next: the Status section of `docs/CURRENT.md`.
 
 ## Commands (run from repo root; Windows/PowerShell)
 
@@ -21,14 +21,28 @@ A 2D browser flight simulator: top view + side view of one plane, real geography
 
 - `tsconfig` is strict with `noUncheckedIndexedAccess`, `noUnusedLocals/Parameters`: handle `undefined` from indexing, don't suppress with `!` or `any`.
 - State types are `readonly`; step functions return new state rather than mutating.
-- Every new `sim/`, `input/` or pure `views/` function gets a test in `tests/<module>.test.ts`. Tests are headless and fast; keep them that way. Canvas drawing itself is checked by eye, not unit-tested.
+- New `sim/`, `input/` or pure `views/` behavior gets a test in `tests/<module>.test.ts`: test the behavior, not every helper or error branch. Tests are headless and fast; keep them that way. Canvas drawing itself is checked by eye, not unit-tested.
 - Match the style of neighboring files (no formatter is configured yet).
+
+## Keep changes small
+
+- Write the smallest change that does the task. Prefer editing existing code to adding a new helper, layer or abstraction; add one only when a second real caller needs it now.
+- No defensive branches for cases that cannot happen yet. Validate data at the file boundary (`tools/map/validate.ts`) for shape and type only; don't add rule checks (counts, limits, allowed combinations) for data authored by hand and checked by eye unless the user asks.
+- If the task seems to need more than about 200 changed lines, or a new file in `src/`, say so and ask before building it.
+
+## Reading the user's requests
+
+- **Numbers, ratios and examples the user gives are illustrative unless they say "must", "always" or "exactly".** "Something like 1 town per city" is a starting value, not a rule. Write it in a plan as "start with ...", and don't enforce it in validation, tests or types.
+- When a request is open, pick a sensible default, say which in one line, and move on. Ask only when the answer changes what you build.
 
 ## How work is organized
 
-- Work proceeds in small steps named by milestone (A1, B1, B2, ...). Each step has a plan in `docs/<ID>_PLAN.md` (scope in/out, behavior, files, steps, verification, decisions, risks, "done when", results). Read the current plan before changing code for that step, and keep its Status and Results sections accurate.
-- **All numbers in docs and code are provisional.** When a value changes, update the doc that states it. If code and a plan disagree, say so rather than silently picking one.
-- Older plans are history: skip them. `docs/CURRENT.md` describes present behavior; update it in the same change that alters behavior, and fix it if you find it wrong.
+- Work proceeds in small steps named by milestone (A1, B1, B2, ...). Before writing code for a step, propose its plan **in chat**, short enough to read in two minutes. Write `docs/<ID>_PLAN.md` only once the user agrees with it.
+- **A plan is at most about 400 words**, in these sections only: Goal (two or three sentences), In / Out (short lists), Starting values (the numbers to try, all provisional), Open questions, Done when. No file lists, step lists, risk tables or design essays; the code and the commit say those. Add a Results line or two when the step ends.
+- **All numbers in docs and code are provisional.** When a value changes in code, change it in the current plan only if the plan states it. If code and a plan disagree, say so rather than silently picking one.
+- Finished plans move to `docs/history/`. Don't read them unless the user points to one. Current plans stay in `docs/`.
+- `docs/CURRENT.md` is a short map of present behavior and the one place for project status. Update it in the same change that alters behavior, keeping it under its word limit: edit lines rather than adding paragraphs. Don't copy numbers into it.
+- Don't update other docs (`ARCHITECTURE.md`, `GAME_DESIGN.md`, old plans) for routine steps; only when a design rule or milestone changes.
 - Don't add features from later milestones; the plans' "Out" tables say where things belong.
 - **Do not commit or push unless asked.** When asked, commit message format is `<ID>: short summary` (e.g. `B1: fixed-step loop, keyboard input and pause`).
 
@@ -42,7 +56,7 @@ Start the `dev` server and look at it in the browser pane; type checks and tests
 |---|---|
 | What the game is, pillars, scope | `docs/GAME_DESIGN.md` |
 | Tech choices, layout, sim loop, units, milestones, open decisions | `docs/ARCHITECTURE.md` |
-| What the game does right now and which file owns each behavior | `docs/CURRENT.md` (read this first) |
-| The step being built, and how the last one was verified | the latest `docs/<ID>_PLAN.md` |
+| What the game does right now, which file owns it, project status | `docs/CURRENT.md` (read this first) |
+| The step being built | its `docs/<ID>_PLAN.md` (finished plans: `docs/history/`) |
 | Tuning (pitch and roll rates, stall angle, turn multiplier, mass, drag): defaults and slider ranges; live values are `SimState.tuning`, changed by the `tune` command, shown in the debug panel (Backquote) | `src/config/motion.ts` |
 | Map, airports, terrain | `src/sim/world/` |

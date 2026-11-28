@@ -3,8 +3,9 @@ import { SIDE_WINDOW_COLOR, type Rgb } from '../config/palette';
 import type { ScaleConfig } from '../config/scales';
 import type { Sun } from '../config/sun';
 import type { Craft } from '../sim/state';
-import { groundAt, type WorldGrid } from '../sim/world/grid';
+import { bucketsOf, groundAt, type WorldGrid } from '../sim/world/grid';
 import type { MapBuilding } from '../sim/world/mapFile';
+import { BUCKET_M } from '../sim/world/obstacles';
 import { roofColor } from './cityLayer';
 import { heightToY, sliceWindow, verticalMetersPerPixel, type SliceWindow } from './sideCamera';
 import { faceLight } from './sunLight';
@@ -148,7 +149,8 @@ interface Shown {
 }
 
 export function createSideBuildings(grid: WorldGrid, scale: ScaleConfig): SideBuildings {
-  const buildings = grid.buildings ?? [];
+  // Filed by their middles, which is what a band is asked about.
+  const buildings = bucketsOf(grid.buildings ?? [], BUCKET_M, (b) => ({ minX: b.x, minY: b.y, maxX: b.x, maxY: b.y }));
   const grounds = new Map<MapBuilding, number>();
   const groundOf = (b: MapBuilding): number => {
     let g = grounds.get(b);
@@ -164,8 +166,9 @@ export function createSideBuildings(grid: WorldGrid, scale: ScaleConfig): SideBu
     const out: Shown[] = [];
     const dx = Math.sin(w.heading);
     const dy = Math.cos(w.heading);
-    for (const b of buildings) {
-      // Cheap rejection first: this runs over every building each frame.
+    // A meter to spare, so rounding at a square's edge loses nothing.
+    for (const b of buildings.within(w.origin, w.heading, -101, w.length + 101, lo - 1, hi + 1)) {
+      // Cheap rejection first: this runs over thousands each frame.
       const left = -(b.x - w.origin.x) * dy + (b.y - w.origin.y) * dx;
       if (left < lo || left > hi) continue;
       const along = (b.x - w.origin.x) * dx + (b.y - w.origin.y) * dy;

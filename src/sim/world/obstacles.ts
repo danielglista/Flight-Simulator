@@ -1,6 +1,6 @@
 import type { ScaleConfig } from '../../config/scales';
 import type { LandmarkSolid, MapLandmark } from './mapFile';
-import { groundAt, heightAt, type WorldGrid } from './grid';
+import { bucketsOf, groundAt, heightAt, type Box, type WorldGrid } from './grid';
 
 /**
  * Roof height above sea level, world m, of whatever building stands over (x, y), or NaN where there is none. With `z`,
@@ -8,8 +8,8 @@ import { groundAt, heightAt, type WorldGrid } from './grid';
  */
 export type ObstacleFn = (x: number, y: number, z?: number) => number;
 
-/** Side of the squares buildings are filed under, world m. */
-const BUCKET_M = 100;
+/** Side of the squares buildings and landmarks are filed under, world m. */
+export const BUCKET_M = 100;
 
 interface Solid {
   readonly x: number;
@@ -31,14 +31,6 @@ export function solidCorners(s: Pick<LandmarkSolid, 'x' | 'y' | 'turn'>, width: 
   const sin = Math.sin(a);
   const at = (u: number, v: number): Corner => [s.x + u * cos + v * sin, s.y - u * sin + v * cos];
   return [at(-width / 2, -depth / 2), at(width / 2, -depth / 2), at(width / 2, depth / 2), at(-width / 2, depth / 2)];
-}
-
-/** A north-aligned box on the ground, world m. */
-export interface Box {
-  readonly minX: number;
-  readonly minY: number;
-  readonly maxX: number;
-  readonly maxY: number;
 }
 
 /** Slack for the map file's rounding to centimeters. */
@@ -134,10 +126,9 @@ export function landmarksAndStructures(grid: WorldGrid): readonly MapLandmark[] 
  * and landing are unchanged. A roof is the ground under the building's middle plus its height, as it is drawn.
  */
 export function createObstacles(grid: WorldGrid, scale: ScaleConfig): ObstacleFn {
-  const buckets = new Map<string, Solid[]>();
-  for (const b of grid.buildings ?? []) {
+  const solids = (grid.buildings ?? []).map((b): Solid => {
     const a = (b.angle * Math.PI) / 180;
-    const solid: Solid = {
+    return {
       x: b.x,
       y: b.y,
       ux: Math.sin(a),
@@ -146,26 +137,22 @@ export function createObstacles(grid: WorldGrid, scale: ScaleConfig): ObstacleFn
       halfDepth: b.depth / 2,
       roof: groundAt(grid, scale, b.x, b.y) + b.height,
     };
-    const reach = Math.hypot(solid.halfWidth, solid.halfDepth);
-    for (let i = Math.floor((b.x - reach) / BUCKET_M); i <= Math.floor((b.x + reach) / BUCKET_M); i++) {
-      for (let j = Math.floor((b.y - reach) / BUCKET_M); j <= Math.floor((b.y + reach) / BUCKET_M); j++) {
-        const key = `${i},${j}`;
-        const list = buckets.get(key);
-        if (list) list.push(solid);
-        else buckets.set(key, [solid]);
-      }
-    }
-  }
+  });
+  const buildings = bucketsOf(solids, BUCKET_M, (s) => {
+    const reach = Math.hypot(s.halfWidth, s.halfDepth);
+    return { minX: s.x - reach, minY: s.y - reach, maxX: s.x + reach, maxY: s.y + reach };
+  });
   // A landmark is looked into only inside its box, and each of its solids only inside its own: this is asked hundreds
   // of times a frame.
-  const landmarks = landmarksAndStructures(grid).map((l) => {
+  const filed = landmarksAndStructures(grid).map((l) => {
     const solids = l.solids.map((s) => ({ s, box: solidBox(s) }));
     const box = boxOf(solids.flatMap(({ box: b }) => [b.minX, b.minY, b.maxX, b.maxY]));
     return { ground: heightAt(grid, scale, l.x, l.y), box, solids };
   });
+  const landmarks = bucketsOf(filed, BUCKET_M, (l) => l.box);
   return (x, y, z) => {
     let top = NaN;
-    for (const l of landmarks) {
+    for (const l of landmarks.at(x, y)) {
       if (!inBox(l.box, x, y)) continue;
       for (const { s, box } of l.solids) {
         if (!inBox(box, x, y)) continue;
@@ -174,7 +161,7 @@ export function createObstacles(grid: WorldGrid, scale: ScaleConfig): ObstacleFn
         if (roof === roof && !(top >= roof)) top = roof;
       }
     }
-    for (const s of buckets.get(`${Math.floor(x / BUCKET_M)},${Math.floor(y / BUCKET_M)}`) ?? []) {
+    for (const s of buildings.at(x, y)) {
       const dx = x - s.x;
       const dy = y - s.y;
       if (Math.abs(dx * s.ux + dy * s.uy) > s.halfWidth || Math.abs(dx * s.uy - dy * s.ux) > s.halfDepth) continue;

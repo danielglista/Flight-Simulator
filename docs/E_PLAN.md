@@ -280,7 +280,7 @@ Out: gates and taxi graph (G4, G5), cities and roads (E5), scale tuning (E4), ch
 
 ### 5.4 E5: cities
 
-Planned in detail in `E5_PLAN.md`, which replaces this outline.
+Planned in detail in `history/E5_PLAN.md`, which replaces this outline.
 
 - New ground codes after the existing ones, which are never renumbered: `downtown`, `residential`, `suburb`, `industrial`, `park`. `urban` stays for the test map.
 - **Roads** are curves with a width class, drawn over the ground, with a bridge where they cross water. Highways: I-95, I-76, a simplified Beltway. Interchanges are plain crossings.

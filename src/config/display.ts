@@ -5,7 +5,7 @@ export interface Size {
 
 export type CanvasPanelId = 'top' | 'side' | 'instruments';
 
-/** Internal (pre-scale) canvas sizes. Provisional: see A1_PLAN.md section 9. */
+/** Internal (pre-scale) canvas sizes. Provisional: see docs/history/A1_PLAN.md section 9. */
 export const CANVAS_PANELS: Readonly<
   Record<CanvasPanelId, { readonly label: string; readonly internal: Size }>
 > = {
@@ -56,7 +56,7 @@ export const HORIZON_MIN_PX = 4;
 /**
  * Vertical speed dial: ft/min (as the dial's scale) to degrees away from 9 o'clock, mirrored for descent.
  * `world` shows the readout's value; `altimeter` shows the rate the altimeter actually changes, so its dial runs ALTITUDE_SCALE times higher.
- * A switch to decide by flying (D_PLAN section 4); the losing mode is deleted afterwards.
+ * A switch to decide by flying (docs/history/D_PLAN.md section 4); the losing mode is deleted afterwards.
  */
 export type VsMode = 'world' | 'altimeter';
 export const VS_MODE: { mode: VsMode } = { mode: 'world' };

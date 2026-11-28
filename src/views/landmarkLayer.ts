@@ -2,7 +2,8 @@ import { BUILDING_DETAIL_MAX_MPP, BUILDING_MAX_MPP, LANDMARK_OVERHEAD_ALPHA } fr
 import { BUILDING_SHADOW_COLOR, LANDMARK_COLORS, LANDMARK_FLAG_COLOR, LANDMARK_POLE_COLOR, ROOF_EDGE_COLOR, type Rgb } from '../config/palette';
 import type { Sun } from '../config/sun';
 import type { LandmarkSolid, MapLandmark } from '../sim/world/mapFile';
-import { boxOf, landmarkCircle, solidCorners, solidTopAt, type Box } from '../sim/world/obstacles';
+import type { Box } from '../sim/world/grid';
+import { boxOf, landmarkCircle, solidCorners, solidTopAt } from '../sim/world/obstacles';
 import type { MapFrame } from './airportLayer';
 import type { Area } from './roadLayer';
 import { hull } from './cityLayer';

@@ -46,10 +46,101 @@ export interface GridPatch {
   readonly grid: WorldGrid;
 }
 
+/** A north-aligned box on the ground, world m. */
+export interface Box {
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+}
+
+/** Things filed by the squares of ground they cover, so a lookup costs what is near and not what is on the whole map. */
+export interface Buckets<T> {
+  /** Those filed in the square holding (x, y), in the order given: every one whose box holds the point, and maybe others. */
+  at(x: number, y: number): readonly T[];
+  /**
+   * Those filed in any square a turned rectangle crosses, each once, in the order given. The rectangle runs from `from`
+   * to `to` along `heading` (radians clockwise from north) from `origin`, and from `lo` to `hi` to the LEFT of that line.
+   */
+  within(origin: { readonly x: number; readonly y: number }, heading: number, from: number, to: number, lo: number, hi: number): T[];
+}
+
+/** Files each item under every `size` m square its box touches. */
+export function bucketsOf<T>(items: readonly T[], size: number, box: (item: T) => Box): Buckets<T> {
+  // One number per square: columns and rows stay far inside half a million.
+  const key = (i: number, j: number): number => i * 1e6 + j;
+  const cell = (v: number): number => Math.floor(v / size);
+  const squares = new Map<number, { readonly items: T[]; readonly order: number[] }>();
+  items.forEach((item, n) => {
+    const b = box(item);
+    for (let i = cell(b.minX); i <= cell(b.maxX); i++) {
+      for (let j = cell(b.minY); j <= cell(b.maxY); j++) {
+        let square = squares.get(key(i, j));
+        if (!square) squares.set(key(i, j), (square = { items: [], order: [] }));
+        square.items.push(item);
+        square.order.push(n);
+      }
+    }
+  });
+  const none: readonly T[] = [];
+  return {
+    at: (x, y) => squares.get(key(cell(x), cell(y)))?.items ?? none,
+    within(origin, heading, from, to, lo, hi) {
+      const dx = Math.sin(heading);
+      const dy = Math.cos(heading);
+      const corner = (along: number, left: number) => ({ x: origin.x + dx * along - dy * left, y: origin.y + dy * along + dx * left });
+      const quad = [corner(from, lo), corner(to, lo), corner(to, hi), corner(from, hi)];
+      const xs = quad.map((p) => p.x);
+      const found: number[] = [];
+      // Column of squares by column: the rows are those between the rectangle's edges where they pass through it.
+      for (let i = cell(Math.min(...xs)); i <= cell(Math.max(...xs)); i++) {
+        let south = Infinity;
+        let north = -Infinity;
+        for (let e = 0; e < 4; e++) {
+          const a = quad[e] as { x: number; y: number };
+          const b = quad[(e + 1) % 4] as { x: number; y: number };
+          const west = Math.max(Math.min(a.x, b.x), i * size);
+          const east = Math.min(Math.max(a.x, b.x), (i + 1) * size);
+          if (west > east) continue;
+          const upright = a.x === b.x;
+          const y0 = upright ? a.y : a.y + ((b.y - a.y) * (west - a.x)) / (b.x - a.x);
+          const y1 = upright ? b.y : a.y + ((b.y - a.y) * (east - a.x)) / (b.x - a.x);
+          south = Math.min(south, y0, y1);
+          north = Math.max(north, y0, y1);
+        }
+        for (let j = cell(south); j <= cell(north); j++) {
+          for (const n of squares.get(key(i, j))?.order ?? []) found.push(n);
+        }
+      }
+      // An item covering several squares was found several times.
+      const sorted = Int32Array.from(found).sort();
+      const out: T[] = [];
+      for (let k = 0; k < sorted.length; k++) if (k === 0 || sorted[k] !== sorted[k - 1]) out.push(items[sorted[k] as number] as T);
+      return out;
+    },
+  };
+}
+
+/** Airport and patch lists per terrain chunk, built the first time a list is asked about. */
+const chunked = new WeakMap<readonly unknown[], Buckets<unknown>>();
+
+/** A list this short is quicker to walk than to look up (measured on the built map, which has 3 airports and 5 patches). */
+const WALK_UP_TO = 8;
+
+/** Those of `list` that may cover (x, y), in the list's order. */
+function inChunk<T>(grid: WorldGrid, list: readonly T[], x: number, y: number, box: (item: T) => Box): readonly T[] {
+  if (list.length <= WALK_UP_TO) return list;
+  let buckets = chunked.get(list) as Buckets<T> | undefined;
+  if (!buckets) chunked.set(list, (buckets = bucketsOf(list, CHUNK_CELLS * grid.cellSize, box)));
+  return buckets.at(x, y);
+}
+
+const patchBox = (p: GridPatch): Box => ({ minX: p.x, minY: p.y, maxX: p.x + p.grid.cols * p.grid.cellSize, maxY: p.y + p.grid.rows * p.grid.cellSize });
+
 /** The first patch covering (x, y), or null. */
 export function patchAt(grid: WorldGrid, x: number, y: number): GridPatch | null {
   if (!grid.patches) return null;
-  for (const p of grid.patches) {
+  for (const p of inChunk(grid, grid.patches, x, y, patchBox)) {
     if (x >= p.x && y >= p.y && x < p.x + p.grid.cols * p.grid.cellSize && y < p.y + p.grid.rows * p.grid.cellSize) return p;
   }
   return null;
@@ -69,7 +160,8 @@ export function createGrid(cols: number, rows: number, cellSize: number): WorldG
 
 /** The airport whose ground contains (x, y), or null: its boundary, or for a masked airport its ground cells. */
 export function airportAt(grid: WorldGrid, x: number, y: number): Airport | null {
-  for (const a of grid.airports) {
+  // An airport's own bounds are its box.
+  for (const a of inChunk(grid, grid.airports, x, y, (a) => a)) {
     if (airportContains(a, x, y) && !(a.masked && fineSurfaceAt(a, x, y) === OFF_AIRPORT)) return a;
   }
   return null;
