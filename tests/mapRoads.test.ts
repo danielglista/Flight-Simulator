@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import roadsJson from '../data/map/roads.json';
-import { buildRoads, joinLines, roadClass, roadLength, simplify, skirt, splitAtWater } from '../tools/map/roads';
+import { buildRoads, joinLines, redraw, roadClass, roadLength, simplify, skirt, splitAtWater } from '../tools/map/roads';
 import { contains, nearestOnOutline } from '../src/sim/world/polygon';
 import { readDbfField, readPolylines } from '../tools/map/shapefile';
 import { MapDataError, validateRoads } from '../tools/map/validate';
 
-const config = validateRoads(roadsJson);
+// The hand-drawn roads are left out, so each test sees only its own lines.
+const config = { ...validateRoads(roadsJson), cut: [], drawn: [] };
 
 describe('road data', () => {
   it('sorts names into classes and leaves the rest out', () => {
@@ -18,6 +19,23 @@ describe('road data', () => {
   it('rejects bad config', () => {
     expect(() => validateRoads({ ...roadsJson, densifyKm: 0 })).toThrow(MapDataError);
     expect(() => validateRoads({ ...roadsJson, exclude: 'x' })).toThrow(/exclude/);
+  });
+});
+
+describe('redrawn roads', () => {
+  it('drops a road inside its cut ring and adds the drawn one', () => {
+    const line = [0, 1, 2, 3, 4, 5, 6].map((x) => [x, 0] as const);
+    const out = redraw([{ name: 'I- 95', line }, { name: 'I- 76', line }], {
+      ...config,
+      cut: [{ name: 'I- 95', ring: [[1.5, -1], [3.5, -1], [3.5, 1], [1.5, 1]] }],
+      drawn: [{ name: 'I- 95', points: [[1, 0], [2, 2], [4, 0]] }],
+    });
+    expect(out.map((l) => [l.name, l.line.map((p) => p[0])])).toEqual([
+      ['I- 95', [0, 1]],
+      ['I- 95', [4, 5, 6]],
+      ['I- 76', [0, 1, 2, 3, 4, 5, 6]],
+      ['I- 95', [1, 2, 4]],
+    ]);
   });
 });
 

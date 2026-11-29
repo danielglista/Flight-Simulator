@@ -19,9 +19,9 @@
       "expect": "water"
     },
     {
-      "id": "potomac-at-quantico",
-      "lat": 38.5,
-      "lon": -77.28,
+      "id": "potomac-below-dca",
+      "lat": 38.4827,
+      "lon": -76.9889,
       "expect": "water"
     },
     {

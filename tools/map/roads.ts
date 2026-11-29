@@ -1,5 +1,6 @@
 import type { MapRoad } from '../../src/sim/world/mapFile';
 import { nearestOnOutline, type Polygon } from '../../src/sim/world/polygon';
+import { inRing } from './buildings';
 import { project, type PointKm } from './project';
 import type { ShapeLine } from './shapefile';
 import type { RoadsFile } from './types';
@@ -105,6 +106,25 @@ export function joinLines(lines: readonly ShapeLine[]): ShapeLine[] {
     out.push({ name: first.name, line: chain });
   });
   return out;
+}
+
+/** Drop each road's points inside its cut rings, then add the roads drawn by hand. */
+export function redraw(lines: readonly ShapeLine[], config: RoadsFile): ShapeLine[] {
+  const out: ShapeLine[] = [];
+  for (const { name, line } of lines) {
+    const rings = config.cut.filter((c) => c.name === name).map((c) => c.ring);
+    let piece: P[] = [];
+    const flush = (): void => {
+      if (piece.length > 1) out.push({ name, line: piece });
+      piece = [];
+    };
+    for (const p of line as readonly P[]) {
+      if (rings.some((ring) => inRing(p[0], p[1], ring))) flush();
+      else piece.push(p);
+    }
+    flush();
+  }
+  return out.concat(config.drawn.map((d) => ({ name: d.name, line: d.points })));
 }
 
 /** Strictly inside a convex counterclockwise polygon: left of every side. */
@@ -290,7 +310,7 @@ function createCover(reach: number): { add(s: Placed): void; find(s: Placed): Pl
 }
 
 /**
- * Real roads laid on the map: warped like the coast, clipped to the map, thinned, and split where they cross water.
+ * Real roads (some redrawn by hand) laid on the map: warped like the coast, clipped to the map, thinned, and split where they cross water.
  * A stretch running alongside one already placed is dropped, so the two directions of a highway (and the several names
  * one stretch carries) become a single centerline. Points are game-frame world meters.
  */
@@ -301,8 +321,9 @@ export function buildRoads(input: RoadInput): MapRoad[] {
   const out: MapRoad[] = [];
   const inside = (p: P): boolean => p[0] >= 0 && p[1] >= 0 && p[0] <= input.width && p[1] <= input.height;
 
+  const redrawn = redraw(joinLines(input.lines.filter((l) => roadClass(l.name, config) !== null)), config);
   for (const kind of ['major', 'minor'] as const) {
-    for (const road of joinLines(input.lines.filter((l) => roadClass(l.name, config) === kind))) {
+    for (const road of joinLines(redrawn.filter((l) => roadClass(l.name, config) === kind))) {
       const real = road.line.map(([lon, lat]) => project(lat, lon));
       // Warp, bending long edges.
       const world: P[] = [];

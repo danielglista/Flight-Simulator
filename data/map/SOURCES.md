@@ -17,4 +17,4 @@ Rebuild everything with `node tools/build-map.mjs 25`.
 |---|---|---|
 | `tiger/tl_2024_us_primaryroads.shp`, `.dbf` | US Census Bureau TIGER/Line 2024, primary roads, `https://www2.census.gov/geo/tiger/TIGER2024/PRIMARYROADS/tl_2024_us_primaryroads.zip` (38.3 MB zipped, 61 MB unpacked) | US government work, public domain; cite the US Census Bureau |
 
-`data/map/roads.json` chooses the roads by name.
+`data/map/roads.json` chooses the roads by name. Where real roads do not fit the hand-drawn rivers (round Philadelphia) it cuts them and draws its own.

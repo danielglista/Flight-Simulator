@@ -65,7 +65,7 @@ Keys are physical (`event.code`); text fields never steer. Input bindings: `inpu
 - Built offline: `node tools/build-map.mjs` reads `data/map/*.json` and writes `public/maps/mid-atlantic/`: an index and one file per region and patch (`tools/map/split.ts`, read by `sim/world/mapFile.ts`). **Rebuild after changing map data.** Validation in `tools/map/validate.ts`; the build and the tests check that airports sit dry and level.
 - The game loads a ring of regions round the plane and drops far ones (`app/stream.ts`, sizes in `config/map.ts`); the debug panel can shrink the ring. Free look past it shows flat sea.
 - Scales (`config/scales.ts`): distance 1:25, height 1:5, airports 1:2, buildings plan 1:2.5 and height 1:3.
-- Cities: districts and housing density (`data/map/districts.json`, `tools/map/districts.ts`), generated buildings (`tools/map/buildings.ts`), highways (`data/map/roads.json`, `tools/map/roads.ts`), landmarks (`data/map/landmarks.json`).
+- Cities: districts and housing density (`data/map/districts.json`, `tools/map/districts.ts`), generated buildings (`tools/map/buildings.ts`), highways (real data, redrawn by hand round Philadelphia: `data/map/roads.json`, `tools/map/roads.ts`), landmarks (`data/map/landmarks.json`).
 - Towns: Salisbury and Frederick (`data/map/towns.json`), built from kit pieces (`data/map/kit.json`) plus houses (`tools/map/towns.ts`).
 - Airports: DCA (01/19), PHL (09R/27L, 09L/27R), SBY (05/23). Ground polygons in `data/map/places.json`; taxiways, gates and buildings in `sim/world/midAtlantic.ts` and `midAtlanticBuildings.ts`. Markings only: nothing checks hold-short or gates.
 

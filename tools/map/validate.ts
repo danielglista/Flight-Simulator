@@ -394,6 +394,17 @@ export function validateRoads(data: unknown): RoadsFile {
     if (!Array.isArray(v) || !v.every((s) => typeof s === 'string' && s !== '')) throw new MapDataError(`${path}.${key}: expected a list of strings`);
     return v as string[];
   };
+  const named = (key: string, field: string): { name: string; points: [number, number][] }[] => {
+    const v = root[key];
+    if (!Array.isArray(v)) throw new MapDataError(`roads.${key}: expected a list`);
+    return v.map((item, i) => {
+      const path = `roads.${key}[${i}]`;
+      const o = obj(item, path);
+      const points = o[field];
+      if (!Array.isArray(points) || !points.every((p) => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isFinite(n)))) throw new MapDataError(`${path}.${field}: expected [lon, lat] pairs`);
+      return { name: str(o, 'name', path), points: points as [number, number][] };
+    });
+  };
   const major = obj(root['major'], 'roads.major');
   const minor = obj(root['minor'], 'roads.minor');
   return {
@@ -405,6 +416,8 @@ export function validateRoads(data: unknown): RoadsFile {
     simplifyM: num(root, 'simplifyM', 'roads', { min: 0 }),
     mergeM: num(root, 'mergeM', 'roads', { min: 0 }),
     bridgeStepM: num(root, 'bridgeStepM', 'roads', { positive: true }),
+    cut: named('cut', 'ring').map((c) => ({ name: c.name, ring: c.points })),
+    drawn: named('drawn', 'points'),
   };
 }
 

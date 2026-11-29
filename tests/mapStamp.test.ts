@@ -135,7 +135,7 @@ describe('polygon stamp (E7.3)', () => {
 describe('authored water', () => {
   it('validates the data file', () => {
     const w = validateWater(waterJson);
-    expect(w.regions.map((r) => r.id)).toEqual(['dc', 'philadelphia', 'lower-delaware']);
+    expect(w.regions.map((r) => r.id)).toEqual(['dc', 'potomac-bend', 'philadelphia', 'lower-delaware']);
     expect(w.rivers.map((r) => r.id)).toContain('anacostia');
   });
   it('gives named errors', () => {

@@ -222,6 +222,10 @@ export interface RoadsFile {
   /** A stretch running alongside one already placed, closer than this (world m), is the same road. */
   readonly mergeM: number;
   readonly bridgeStepM: number;
+  /** Real data of this name is dropped inside the ring [lon, lat], where it does not fit the drawn rivers, */
+  readonly cut: readonly { readonly name: string; readonly ring: readonly (readonly [number, number])[] }[];
+  /** and drawn by hand instead. */
+  readonly drawn: readonly { readonly name: string; readonly points: readonly (readonly [number, number])[] }[];
 }
 
 /** A landmark solid as authored: real meters from the landmark's position, x east and y north. */
