@@ -1,6 +1,7 @@
 import { BUILDING_BAKE_BATCH, BUILDING_BAKE_MS, BUILDING_CACHE_TILES, BUILDING_DETAIL_MAX_MPP, BUILDING_MAX_MPP, BUILDING_PREBAKE_MIN_MPP, BUILDING_TILE_PX } from '../config/map';
 import { BUILDING_SHADOW_ALPHA, ROOF_COLORS, ROOF_EDGE_COLOR, type Rgb } from '../config/palette';
 import { ROOF_AWAY_LIGHT, SHADOW_MAX_PER_M, type Sun } from '../config/sun';
+import { perPart, type WorldPart } from '../sim/world/grid';
 import type { MapBuilding } from '../sim/world/mapFile';
 import type { MapFrame, Visible } from './airportLayer';
 import { ZOOM_LEVELS } from './camera';
@@ -236,12 +237,28 @@ export interface CityLayer {
   draw(ctx: CanvasRenderingContext2D, f: MapFrame, view: Visible, sun: Sun): boolean;
   /** Bakes the zoomed-out tiles, which hold the most buildings each, so they are not built mid-flight. */
   warm(sun: Sun): void;
+  /** Tiles held. */
+  size(): number;
 }
 
-/** A painted tile and the sun it was painted for. */
+/** A painted tile, the sun it was painted for, and the parts whose buildings are on it. */
 interface Tile {
   readonly canvas: HTMLCanvasElement;
   readonly sun: Sun;
+  readonly from: string;
+}
+
+/** What goes on one tile: the buildings that reach into it, lowest first, and the parts they come from. */
+interface Members {
+  readonly list: readonly MapBuilding[];
+  readonly from: string;
+}
+
+interface Spot extends Members {
+  readonly key: string;
+  readonly level: number;
+  readonly i: number;
+  readonly j: number;
 }
 
 interface Job {
@@ -249,30 +266,84 @@ interface Job {
   readonly level: number;
   readonly tile: Tile;
   readonly steps: Generator<undefined, void>;
+  /** Not for a tile on screen, so panning away does not drop it. */
+  readonly background: boolean;
 }
 
-export function createCityLayer(buildings: readonly MapBuilding[]): CityLayer {
-  // Which buildings each tile holds, per level. Zoomed-out tiles are kept for good; close ones, oldest use first.
-  const members = new Map<number, Map<string, MapBuilding[]>>();
+const PREBAKED = ZOOM_LEVELS.filter((l) => l <= BUILDING_MAX_MPP && l >= BUILDING_PREBAKE_MIN_MPP);
+
+export function createCityLayer(parts: () => readonly WorldPart[]): CityLayer {
+  // Which buildings each tile holds, per part and level. Zoomed-out tiles are kept while their parts are loaded;
+  // close ones, oldest use first.
+  const byLevel = perPart(() => new Map<number, Map<string, MapBuilding[]>>());
+  const merged = new Map<string, Members | null>();
   const kept = new Map<string, Tile>();
   const recent = new Map<string, Tile>();
+  let loaded: readonly WorldPart[] = [];
   /** The tile being painted, over as many frames as it takes. */
   let job: Job | null = null;
+  /** Zoomed-out tiles still to paint for newly loaded parts: the levels not yet looked through, and the tiles found. */
+  let levels: number[] = [];
+  let backlog: Spot[] = [];
 
-  function membersAt(level: number): Map<string, MapBuilding[]> {
-    let m = members.get(level);
-    if (!m) {
-      m = buildingsByTile(buildings, level * BUILDING_TILE_PX);
-      members.set(level, m);
-    }
+  function tilesOf(part: WorldPart, level: number): Map<string, MapBuilding[]> {
+    const made = byLevel(part);
+    let m = made.get(level);
+    if (!m) made.set(level, (m = buildingsByTile(part.buildings ?? [], level * BUILDING_TILE_PX)));
     return m;
+  }
+
+  function sync(): void {
+    if (parts() === loaded) return;
+    loaded = parts();
+    merged.clear();
+    // Tiles showing buildings of a part that has gone go with it.
+    const ids = new Set(loaded.map((p) => p.id ?? ''));
+    const gone = (t: Tile): boolean => t.from.split('|').some((id) => !ids.has(id));
+    for (const cache of [kept, recent]) for (const [key, tile] of cache) if (gone(tile)) cache.delete(key);
+    if (job && gone(job.tile)) job = null;
+    levels = [...PREBAKED];
+    backlog = [];
+  }
+
+  function spotAt(level: number, i: number, j: number): Spot | null {
+    const key = `${level},${i},${j}`;
+    let m = merged.get(key);
+    if (m === undefined) {
+      const hits = loaded.flatMap((p) => {
+        const list = tilesOf(p, level).get(`${i},${j}`);
+        return list ? [{ id: p.id ?? '', list }] : [];
+      });
+      const list = hits.length === 1 ? (hits[0]?.list ?? []) : hits.flatMap((h) => h.list).sort((p, q) => p.height - q.height);
+      merged.set(key, (m = hits.length === 0 ? null : { list, from: hits.map((h) => h.id).join('|') }));
+    }
+    return m && { key, level, i, j, ...m };
   }
 
   const cacheFor = (level: number): Map<string, Tile> => (level >= BUILDING_PREBAKE_MIN_MPP ? kept : recent);
 
-  function start(level: number, i: number, j: number, list: readonly MapBuilding[], sun: Sun): Job {
+  /** The tiles of one level that any loaded part reaches. */
+  function spotsOf(level: number): Spot[] {
+    const keys = new Set(loaded.flatMap((p) => [...tilesOf(p, level).keys()]));
+    return [...keys].flatMap((key) => {
+      const [i, j] = key.split(',').map(Number) as [number, number];
+      return spotAt(level, i, j) ?? [];
+    });
+  }
+
+  const outOfDate = (s: Spot): boolean => cacheFor(s.level).get(s.key)?.from !== s.from;
+
+  /** The next zoomed-out tile to paint off screen, or null. One level is looked through per call. */
+  function nextBehind(): Spot | null {
+    const level = backlog.length === 0 ? levels.pop() : undefined;
+    if (level !== undefined) backlog = spotsOf(level).filter(outOfDate);
+    for (let s = backlog.pop(); s; s = backlog.pop()) if (outOfDate(s)) return s;
+    return null;
+  }
+
+  function start(s: Spot, sun: Sun, background = false): Job {
     const { canvas, ctx } = tileCanvas();
-    return { key: `${level},${i},${j}`, level, tile: { canvas, sun }, steps: paintTile(ctx, list, level, i, j, sun) };
+    return { key: s.key, level: s.level, tile: { canvas, sun, from: s.from }, steps: paintTile(ctx, s.list, s.level, s.i, s.j, sun), background };
   }
 
   /** Puts a finished tile in its cache, making room among the close ones. */
@@ -283,23 +354,14 @@ export function createCityLayer(buildings: readonly MapBuilding[]): CityLayer {
     cache.set(done.key, done.tile);
   }
 
-  /** Paints a whole tile at once. */
-  function bake(level: number, i: number, j: number, list: readonly MapBuilding[], sun: Sun): Tile {
-    const whole = start(level, i, j, list, sun);
-    while (!whole.steps.next().done);
-    store(whole);
-    return whole.tile;
-  }
-
   /** Stands in for a close tile with the same ground cut out of the stored zoomed-out one, stretched. */
-  function drawStandIn(ctx: CanvasRenderingContext2D, level: number, i: number, j: number, sun: Sun, x: number, y: number, w: number, h: number): void {
+  function drawStandIn(ctx: CanvasRenderingContext2D, level: number, i: number, j: number, x: number, y: number, w: number, h: number): void {
     const fine = level * BUILDING_TILE_PX;
     const coarse = BUILDING_PREBAKE_MIN_MPP * BUILDING_TILE_PX;
     const cx = withinCoarse(i, fine, coarse);
     const cy = withinCoarse(j, fine, coarse);
-    const list = membersAt(BUILDING_PREBAKE_MIN_MPP).get(`${cx.index},${cy.index}`);
-    if (!list) return;
-    const stored = kept.get(`${BUILDING_PREBAKE_MIN_MPP},${cx.index},${cy.index}`) ?? bake(BUILDING_PREBAKE_MIN_MPP, cx.index, cy.index, list, sun);
+    const stored = kept.get(`${BUILDING_PREBAKE_MIN_MPP},${cx.index},${cy.index}`);
+    if (!stored) return;
     const size = fine / BUILDING_PREBAKE_MIN_MPP;
     // Image rows run south, world y north.
     ctx.drawImage(stored.canvas, cx.offset / BUILDING_PREBAKE_MIN_MPP, (coarse - cy.offset - fine) / BUILDING_PREBAKE_MIN_MPP, size, size, x, y, w, h);
@@ -307,16 +369,17 @@ export function createCityLayer(buildings: readonly MapBuilding[]): CityLayer {
 
   return {
     draw(ctx, f, view, sun) {
+      sync();
       const level = buildingLevel(f.mpp);
-      if (level === null || buildings.length === 0) return false;
-      const side = level * BUILDING_TILE_PX;
-      const r = visibleTiles(f, view, side);
-      const cache = cacheFor(level);
-      const shown: { readonly key: string; readonly i: number; readonly j: number; readonly list: MapBuilding[] }[] = [];
-      for (let j = r.j0; j <= r.j1; j++) {
-        for (let i = r.i0; i <= r.i1; i++) {
-          const list = membersAt(level).get(`${i},${j}`);
-          if (list) shown.push({ key: `${level},${i},${j}`, i, j, list });
+      const side = (level ?? 0) * BUILDING_TILE_PX;
+      const shown: Spot[] = [];
+      if (level !== null) {
+        const r = visibleTiles(f, view, side);
+        for (let j = r.j0; j <= r.j1; j++) {
+          for (let i = r.i0; i <= r.i1; i++) {
+            const spot = spotAt(level, i, j);
+            if (spot) shown.push(spot);
+          }
         }
       }
       // Seen again, so move to the fresh end.
@@ -329,13 +392,20 @@ export function createCityLayer(buildings: readonly MapBuilding[]): CityLayer {
       }
 
       // A tile no longer on screen is not worth finishing.
-      if (job && !shown.some((t) => t.key === job?.key)) job = null;
+      if (job && !job.background && !shown.some((t) => t.key === job?.key)) job = null;
       const started = performance.now();
       do {
         if (!job) {
-          const next = nextToPaint(shown.map((t) => ({ ...t, painted: cache.get(t.key)?.sun ?? null })), sun);
-          if (!next) break;
-          job = start(level, next.i, next.j, next.list, sun);
+          // A tile painted without some part now loaded counts as painted for another sun: shown, then redone.
+          const painted = (t: Spot): Sun | null => {
+            const tile = cacheFor(t.level).get(t.key);
+            return tile ? (tile.from === t.from ? tile.sun : { ...sun }) : null;
+          };
+          const next = nextToPaint(shown.map((t) => ({ ...t, painted: painted(t) })), sun);
+          const behind = next ? null : nextBehind();
+          if (next) job = start(next, sun);
+          else if (behind) job = start(behind, sun, true);
+          else break;
         }
         if (!runWithin(job.steps, BUILDING_BAKE_MS - (performance.now() - started), () => performance.now())) break;
         store(job);
@@ -351,24 +421,29 @@ export function createCityLayer(buildings: readonly MapBuilding[]): CityLayer {
         const y = top(t.j);
         const w = left(t.i + 1) - x;
         const h = top(t.j - 1) - y;
-        const tile = cache.get(t.key);
-        if (tile?.sun !== sun) pending = true;
+        const tile = cacheFor(t.level).get(t.key);
+        if (tile?.sun !== sun || tile.from !== t.from) pending = true;
         if (tile) ctx.drawImage(tile.canvas, x, y, w, h);
-        else drawStandIn(ctx, level, t.i, t.j, sun, x, y, w, h);
+        else drawStandIn(ctx, t.level, t.i, t.j, x, y, w, h);
       }
       return pending;
     },
     warm(sun) {
+      sync();
       for (const level of ZOOM_LEVELS) {
         if (level > BUILDING_MAX_MPP) continue;
         // Sorting the buildings into tiles is worth doing now at every level; baking only the kept ones.
-        const tiles = membersAt(level);
+        const spots = spotsOf(level);
         if (level < BUILDING_PREBAKE_MIN_MPP) continue;
-        for (const [key, list] of tiles) {
-          const [i, j] = key.split(',').map(Number) as [number, number];
-          bake(level, i, j, list, sun);
+        for (const spot of spots.filter(outOfDate)) {
+          const whole = start(spot, sun);
+          while (!whole.steps.next().done);
+          store(whole);
         }
       }
+      levels = [];
+      backlog = [];
     },
+    size: () => kept.size + recent.size,
   };
 }

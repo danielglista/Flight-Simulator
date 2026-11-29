@@ -1,6 +1,6 @@
 import type { ScaleConfig } from '../../config/scales';
 import type { LandmarkSolid, MapLandmark } from './mapFile';
-import { bucketsOf, groundAt, heightAt, type Box, type WorldGrid } from './grid';
+import { bucketsOf, groundAt, heightAt, partsOf, perPart, type Box, type WorldGrid, type WorldPart } from './grid';
 
 /**
  * Roof height above sea level, world m, of whatever building stands over (x, y), or NaN where there is none. With `z`,
@@ -85,6 +85,9 @@ export function landmarkCircle(l: MapLandmark): { readonly x: number; readonly y
 
 const inBox = (b: Box, x: number, y: number): boolean => x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY;
 
+/** The box round many boxes; one that holds nothing when there are none. */
+const around = (boxes: readonly Box[]): Box => boxOf(boxes.flatMap((b) => [b.minX, b.minY, b.maxX, b.maxY]));
+
 /**
  * Height of a landmark solid's surface over (x, y), world m above the ground at the landmark, or NaN outside its plan.
  * Where the solid narrows, the surface slopes from the bottom edge to the top edge.
@@ -116,9 +119,14 @@ export function solidTopAt(s: LandmarkSolid, x: number, y: number): number {
   return s.bottom + (s.top - s.bottom) * Math.min(rise(u, s.width, s.topWidth), rise(v, s.depth, s.topDepth));
 }
 
-/** The map's landmarks and what stands on its airports (E7.9), which is drawn and hit the same way. */
+/** What stands on the airports (E7.9), drawn and hit as landmarks are. Known from the start, whatever is loaded. */
+export function airportStructures(grid: WorldGrid): readonly MapLandmark[] {
+  return (grid.airports ?? []).flatMap((a) => (a.structures ? [a.structures] : []));
+}
+
+/** The loaded landmarks and what stands on the airports. */
 export function landmarksAndStructures(grid: WorldGrid): readonly MapLandmark[] {
-  return [...(grid.landmarks ?? []), ...(grid.airports ?? []).flatMap((a) => (a.structures ? [a.structures] : []))];
+  return [...partsOf(grid).flatMap((p) => p.landmarks ?? []), ...airportStructures(grid)];
 }
 
 /**
@@ -126,47 +134,65 @@ export function landmarksAndStructures(grid: WorldGrid): readonly MapLandmark[] 
  * and landing are unchanged. A roof is the ground under the building's middle plus its height, as it is drawn.
  */
 export function createObstacles(grid: WorldGrid, scale: ScaleConfig): ObstacleFn {
-  const solids = (grid.buildings ?? []).map((b): Solid => {
-    const a = (b.angle * Math.PI) / 180;
-    return {
-      x: b.x,
-      y: b.y,
-      ux: Math.sin(a),
-      uy: Math.cos(a),
-      halfWidth: b.width / 2,
-      halfDepth: b.depth / 2,
-      roof: groundAt(grid, scale, b.x, b.y) + b.height,
+  const file = (part: WorldPart) => {
+    const solids = (part.buildings ?? []).map((b): Solid => {
+      const a = (b.angle * Math.PI) / 180;
+      return {
+        x: b.x,
+        y: b.y,
+        ux: Math.sin(a),
+        uy: Math.cos(a),
+        halfWidth: b.width / 2,
+        halfDepth: b.depth / 2,
+        roof: groundAt(grid, scale, b.x, b.y) + b.height,
+      };
+    });
+    const buildingBox = (s: Solid): Box => {
+      const reach = Math.hypot(s.halfWidth, s.halfDepth);
+      return { minX: s.x - reach, minY: s.y - reach, maxX: s.x + reach, maxY: s.y + reach };
     };
-  });
-  const buildings = bucketsOf(solids, BUCKET_M, (s) => {
-    const reach = Math.hypot(s.halfWidth, s.halfDepth);
-    return { minX: s.x - reach, minY: s.y - reach, maxX: s.x + reach, maxY: s.y + reach };
-  });
-  // A landmark is looked into only inside its box, and each of its solids only inside its own: this is asked hundreds
-  // of times a frame.
-  const filed = landmarksAndStructures(grid).map((l) => {
-    const solids = l.solids.map((s) => ({ s, box: solidBox(s) }));
-    const box = boxOf(solids.flatMap(({ box: b }) => [b.minX, b.minY, b.maxX, b.maxY]));
-    return { ground: heightAt(grid, scale, l.x, l.y), box, solids };
-  });
-  const landmarks = bucketsOf(filed, BUCKET_M, (l) => l.box);
+    // A landmark is looked into only inside its box, and each of its solids only inside its own: this is asked hundreds
+    // of times a frame.
+    const filed = (part.landmarks ?? []).map((l) => {
+      const solids = l.solids.map((s) => ({ s, box: solidBox(s) }));
+      return { ground: heightAt(grid, scale, l.x, l.y), box: around(solids.map((s) => s.box)), solids };
+    });
+    return {
+      box: around([...solids.map(buildingBox), ...filed.map((l) => l.box)]),
+      buildings: bucketsOf(solids, BUCKET_M, buildingBox),
+      landmarks: bucketsOf(filed, BUCKET_M, (l) => l.box),
+    };
+  };
+  const filed = perPart(file);
+  const structures: WorldPart = { landmarks: airportStructures(grid) };
+  // What is loaded, filed; put together again only when that changes.
+  let loaded: readonly WorldPart[] | null = null;
+  let all: ReturnType<typeof file>[] = [];
   return (x, y, z) => {
+    if (partsOf(grid) !== loaded) {
+      loaded = partsOf(grid);
+      all = [structures, ...loaded].map(filed);
+    }
     let top = NaN;
-    for (const l of landmarks.at(x, y)) {
-      if (!inBox(l.box, x, y)) continue;
-      for (const { s, box } of l.solids) {
-        if (!inBox(box, x, y)) continue;
-        if (z !== undefined && s.bottom > 0 && l.ground + s.bottom > z) continue;
-        const roof = l.ground + solidTopAt(s, x, y);
-        if (roof === roof && !(top >= roof)) top = roof;
+    const hit = ({ box, buildings, landmarks }: ReturnType<typeof file>): void => {
+      if (!inBox(box, x, y)) return;
+      for (const l of landmarks.at(x, y)) {
+        if (!inBox(l.box, x, y)) continue;
+        for (const { s, box } of l.solids) {
+          if (!inBox(box, x, y)) continue;
+          if (z !== undefined && s.bottom > 0 && l.ground + s.bottom > z) continue;
+          const roof = l.ground + solidTopAt(s, x, y);
+          if (roof === roof && !(top >= roof)) top = roof;
+        }
       }
-    }
-    for (const s of buildings.at(x, y)) {
-      const dx = x - s.x;
-      const dy = y - s.y;
-      if (Math.abs(dx * s.ux + dy * s.uy) > s.halfWidth || Math.abs(dx * s.uy - dy * s.ux) > s.halfDepth) continue;
-      if (!(top >= s.roof)) top = s.roof;
-    }
+      for (const s of buildings.at(x, y)) {
+        const dx = x - s.x;
+        const dy = y - s.y;
+        if (Math.abs(dx * s.ux + dy * s.uy) > s.halfWidth || Math.abs(dx * s.uy - dy * s.ux) > s.halfDepth) continue;
+        if (!(top >= s.roof)) top = s.roof;
+      }
+    };
+    for (const part of all) hit(part);
     return top;
   };
 }

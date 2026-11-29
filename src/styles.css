@@ -268,6 +268,10 @@ canvas {
   z-index: 10;
 }
 
+.loading[hidden] {
+  display: none;
+}
+
 /* Runway selection (D5C): a clear button over the HSI, and the menu floating above the instruments. */
 .hsi-button {
   position: absolute;

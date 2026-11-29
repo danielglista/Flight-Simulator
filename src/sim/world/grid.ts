@@ -36,6 +36,70 @@ export interface WorldGrid {
   readonly buildings?: readonly MapBuilding[];
   /** Authored landmarks (E6). Not part of `heightAt`. */
   readonly landmarks?: readonly MapLandmark[];
+  /**
+   * Set on a map held by region (S2): the cells and what stands on them then come from the loaded regions, and the
+   * arrays and lists above are empty. Where nothing is loaded the map reads as flat, dry seabed at sea level.
+   */
+  readonly store?: RegionStore;
+}
+
+/** The cells [col0, col0 + cols) x [row0, row0 + rows) of a map, stored as a grid's are. */
+export interface Tile {
+  readonly col0: number;
+  readonly row0: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly elevation: Int16Array;
+  readonly terrain: Uint8Array;
+  readonly water: Uint8Array;
+}
+
+/** What stands on part of the map; filed and dropped together. A grid not held by region is one part. */
+export interface WorldPart {
+  /** Names a region; the same each time it is loaded. */
+  readonly id?: string;
+  readonly buildings?: readonly MapBuilding[];
+  readonly roads?: readonly MapRoad[];
+  readonly landmarks?: readonly MapLandmark[];
+}
+
+/** One square of CHUNK_CELLS cells a side. */
+export interface Region extends WorldPart {
+  readonly id: string;
+  readonly cx: number;
+  readonly cy: number;
+  /** Its own cells and one more all round, so a lookup near a border needs no neighbor. */
+  readonly tile: Tile;
+}
+
+export interface RegionStore {
+  /** Regions across and up the map. */
+  readonly nx: number;
+  readonly ny: number;
+  /** Loaded region (cx, cy) at `cy * nx + cx`. */
+  readonly at: readonly (Region | undefined)[];
+  /** The loaded ones: a new array after every change. */
+  readonly parts: readonly Region[];
+}
+
+const unsplit = new WeakMap<WorldGrid, readonly WorldPart[]>();
+
+/** What is loaded: the same array until that changes. */
+export function partsOf(grid: WorldGrid): readonly WorldPart[] {
+  if (grid.store) return grid.store.parts;
+  let parts = unsplit.get(grid);
+  if (!parts) unsplit.set(grid, (parts = [grid]));
+  return parts;
+}
+
+/** Something worked out once for each part, when first asked, and forgotten with it. */
+export function perPart<T>(make: (part: WorldPart) => T): (part: WorldPart) => T {
+  const made = new WeakMap<WorldPart, { readonly value: T }>();
+  return (part) => {
+    let m = made.get(part);
+    if (!m) made.set(part, (m = { value: make(part) }));
+    return m.value;
+  };
 }
 
 /** A finer grid whose southwest corner sits at (x, y) world meters. Its own airports and patches are not used. */
@@ -179,6 +243,35 @@ export function runwayAt(
   return null;
 }
 
+/** The loaded cells holding (col, row): its region's, or else the margin of a neighbor's. */
+function tileAt(grid: WorldGrid, store: RegionStore, col: number, row: number): Tile | undefined {
+  const own = store.at[Math.floor(row / CHUNK_CELLS) * store.nx + Math.floor(col / CHUNK_CELLS)];
+  if (own) return own.tile;
+  for (let r = Math.max(0, row - 1); r <= Math.min(grid.rows - 1, row + 1); r++) {
+    for (let c = Math.max(0, col - 1); c <= Math.min(grid.cols - 1, col + 1); c++) {
+      const near = store.at[Math.floor(r / CHUNK_CELLS) * store.nx + Math.floor(c / CHUNK_CELLS)];
+      if (near) return near.tile;
+    }
+  }
+  return undefined;
+}
+
+// One reader per stored array: a shared one taking the array's name is several times slower.
+
+/** Elevation of a cell on the map; 0 where nothing is loaded. */
+function storedElevation(grid: WorldGrid, col: number, row: number): number {
+  if (!grid.store) return grid.elevation[row * grid.cols + col] ?? 0;
+  const t = tileAt(grid, grid.store, col, row);
+  return t === undefined ? 0 : (t.elevation[(row - t.row0) * t.cols + col - t.col0] ?? 0);
+}
+
+/** Terrain code of a BASE cell on the map. Ignores airports and patches. */
+export function terrainAtCell(grid: WorldGrid, col: number, row: number): number {
+  if (!grid.store) return grid.terrain[row * grid.cols + col] ?? 0;
+  const t = tileAt(grid, grid.store, col, row);
+  return t === undefined ? 0 : (t.terrain[(row - t.row0) * t.cols + col - t.col0] ?? 0);
+}
+
 export function cellIndex(grid: WorldGrid, col: number, row: number): number {
   return row * grid.cols + col;
 }
@@ -195,7 +288,7 @@ export function worldHeight(grid: WorldGrid): number {
 export function elevationAtCell(grid: WorldGrid, col: number, row: number): number {
   const c = Math.min(grid.cols - 1, Math.max(0, col));
   const r = Math.min(grid.rows - 1, Math.max(0, row));
-  return grid.elevation[r * grid.cols + c] ?? 0;
+  return storedElevation(grid, c, r);
 }
 
 /**
@@ -218,22 +311,49 @@ export function surfaceAt(grid: WorldGrid, x: number, y: number): number {
     const r = Math.floor((y - patch.y) / patch.grid.cellSize);
     return patch.grid.terrain[r * patch.grid.cols + c] ?? Terrain.seabed;
   }
-  return grid.terrain[row * grid.cols + col] ?? Terrain.seabed;
+  return terrainAtCell(grid, col, row);
 }
 
 /** Water surface of a BASE cell in REAL meters above sea level, or NaN where it is dry. Indices are clamped. Ignores airports. */
 export function waterLevelAtCell(grid: WorldGrid, col: number, row: number): number {
   const c = Math.min(grid.cols - 1, Math.max(0, col));
   const r = Math.min(grid.rows - 1, Math.max(0, row));
-  const i = r * grid.cols + c;
-  const e = grid.elevation[i] ?? 0;
-  const d = grid.water[i] ?? 0;
+  // Both from one search for the cell: the side view asks this for every column.
+  let i = r * grid.cols + c;
+  let cells: Pick<Tile, 'elevation' | 'water'> | undefined = grid;
+  if (grid.store) {
+    const t = tileAt(grid, grid.store, c, r);
+    if (t) i = (r - t.row0) * t.cols + c - t.col0;
+    cells = t;
+  }
+  const e = cells?.elevation[i] ?? 0;
+  const d = cells?.water[i] ?? 0;
   if (d > 0) return e + d;
   return e < 0 ? 0 : NaN;
 }
 
+/** Between the four cells of a tile round (fx, fy), which are map cells; the tile holds all four. */
+function between({ elevation, cols, col0, row0 }: Tile, fx: number, fy: number): number {
+  const c = Math.floor(fx);
+  const r = Math.floor(fy);
+  // Taken from the map's cell numbers, as below, so both give the same to the last bit.
+  const tx = fx - c;
+  const ty = fy - r;
+  const i = (r - row0) * cols + c - col0;
+  const south = (elevation[i] as number) * (1 - tx) + (elevation[i + 1] as number) * tx;
+  const north = (elevation[i + cols] as number) * (1 - tx) + (elevation[i + cols + 1] as number) * tx;
+  return south * (1 - ty) + north * ty;
+}
+
 /** Bilinear elevation between cell centers, REAL meters, at grid-local (x, y). */
 function bilinear(grid: WorldGrid, x: number, y: number): number {
+  if (grid.store) {
+    // The region under the point holds all four cells, in its own square or the margin round it: found once.
+    const col = Math.min(grid.cols - 1, Math.max(0, Math.floor(x / grid.cellSize)));
+    const row = Math.min(grid.rows - 1, Math.max(0, Math.floor(y / grid.cellSize)));
+    const own = grid.store.at[Math.floor(row / CHUNK_CELLS) * grid.store.nx + Math.floor(col / CHUNK_CELLS)];
+    if (own) return between(own.tile, x / grid.cellSize - 0.5, y / grid.cellSize - 0.5);
+  }
   const fx = x / grid.cellSize - 0.5;
   const fy = y / grid.cellSize - 0.5;
   const c0 = Math.floor(fx);
@@ -267,12 +387,15 @@ function mapElevation(grid: WorldGrid, x: number, y: number): number {
 export function groundAt(grid: WorldGrid, scale: ScaleConfig, x: number, y: number): number {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
   if (x < 0 || y < 0 || x > worldWidth(grid) || y > worldHeight(grid)) return 0;
-  const base = mapElevation(grid, x, y) / scale.altitude;
   const airport = airportAt(grid, x, y);
-  if (!airport) return base;
-  // Flat at the field elevation inside the blend band, the base ground at the boundary.
+  if (!airport) return mapElevation(grid, x, y) / scale.altitude;
+  // Flat at the field elevation inside the blend band, the base ground at the boundary. The flat part does not read
+  // the map, so an airport's heights are right whether or not its region is loaded.
   const field = airport.fieldElevationM / scale.altitude;
-  return base + (field - base) * blendWeight(airport, x, y);
+  const weight = blendWeight(airport, x, y);
+  if (weight >= 1) return field;
+  const base = mapElevation(grid, x, y) / scale.altitude;
+  return base + (field - base) * weight;
 }
 
 /**

@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import mapUrl from '../public/maps/mid-atlantic.bin?inline';
 import districtsJson from '../data/map/districts.json';
 import kitJson from '../data/map/kit.json';
 import landmarksJson from '../data/map/landmarks.json';
@@ -7,7 +6,7 @@ import townsJson from '../data/map/towns.json';
 import { ROAD_WIDTH_M, TOWN_RADIUS_M } from '../src/config/map';
 import { LANDMARK_COLORS } from '../src/config/palette';
 import { groundAt, surfaceAt, waterLevelAt } from '../src/sim/world/grid';
-import { parseMap } from '../src/sim/world/mapFile';
+import { builtMap } from './builtMap';
 import { Terrain } from '../src/sim/world/terrain';
 import { createRoadDistance, footprintPoints, footprintsOverlap, generateBuildings, type BuildingInput } from '../tools/map/buildings';
 import { kitClear, kitLandmarks, pieceShape, placeKit, planM, townArea, townCenter, townRing, type TownGround } from '../tools/map/towns';
@@ -133,9 +132,10 @@ describe('town kit', () => {
 });
 
 describe('towns on the built map', () => {
-  const map = parseMap(Uint8Array.from(atob(mapUrl.slice(mapUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0)).buffer);
-  const grid = map.grid;
-  const scale = { altitude: map.altitudeScale, geoDistance: map.geoDistance };
+  const built = builtMap();
+  // The ground as the map made it, without the airports laid over it.
+  const grid = { ...built.grid, airports: [] };
+  const scale = built.scale;
   const roadDistance = createRoadDistance(grid.roads ?? [], { major: ROAD_WIDTH_M.major / 2, minor: ROAD_WIDTH_M.minor / 2 });
   /** Where the map build put them, world m. */
   const sites = [{ id: 'salisbury', x: 9686, y: 4733 }, { id: 'frederick', x: 3403, y: 9282 }];

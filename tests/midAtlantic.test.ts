@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-// The built map, inlined: tests have no file access.
-import mapUrl from '../public/maps/mid-atlantic.bin?inline';
 import { DEFAULT_TUNING } from '../src/config/motion';
 import type { Command } from '../src/sim/commands';
 import { stallState } from '../src/sim/flight/aero';
@@ -12,17 +10,15 @@ import { advance, applyCommands, type SimWorld } from '../src/sim/step';
 import { buildAirport, OFF_AIRPORT, runwayFrame, type Runway } from '../src/sim/world/airport';
 import { airportAt, groundAt, heightAt, runwayAt, surfaceAt, waterLevelAt, worldHeight, worldWidth } from '../src/sim/world/grid';
 import { groundKindAt } from '../src/sim/world/groundKind';
-import { parseMap } from '../src/sim/world/mapFile';
 import { createObstacles } from '../src/sim/world/obstacles';
-import { midAtlanticDef, midAtlanticGrid } from '../src/sim/world/midAtlantic';
+import { midAtlanticDef } from '../src/sim/world/midAtlantic';
+import { withAirports } from '../src/sim/world/placeAirports';
+import { builtMap, index as map } from './builtMap';
 import { pickStart, startList } from '../src/sim/world/startList';
 import { finalStart, runwayStart } from '../src/sim/world/starts';
 import { Terrain } from '../src/sim/world/terrain';
 
-const bytes = Uint8Array.from(atob(mapUrl.slice(mapUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0));
-const map = parseMap(bytes.buffer);
-const grid = midAtlanticGrid(map);
-const scale = { altitude: map.altitudeScale, geoDistance: map.geoDistance };
+const { grid, scale } = builtMap();
 const world: SimWorld = {
   width: worldWidth(grid),
   height: worldHeight(grid),
@@ -36,6 +32,9 @@ const starts = startList(grid.airports, world.heightAt, scale.altitude, DEFAULT_
 const DEG = Math.PI / 180;
 
 describe('the built Mid-Atlantic map', () => {
+  it('has every airport dry and level on the ground it made', () => {
+    expect(() => withAirports(grid, grid.airports)).not.toThrow();
+  });
   it('has solid buildings (E5.6)', () => {
     const hit = world.obstacleAt!;
     const first = grid.buildings![0]!;

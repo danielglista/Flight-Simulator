@@ -80,7 +80,7 @@ Don't create the planned folders before their milestone.
 
 ## 7. World and map data
 
-- **Built offline.** `tools/build-map.mjs` turns `data/map/*.json` and public data (sources in `data/map/SOURCES.md`) into one binary map file in `public/maps/`. The game downloads nothing from map services. Data is for entertainment, not navigation.
+- **Built offline.** `tools/build-map.mjs` turns `data/map/*.json` and public data (sources in `data/map/SOURCES.md`) into the map files in `public/maps/`: a small index and one binary file per region, loaded around the plane. The game downloads nothing from map services. Data is for entertainment, not navigation.
 - **Grid:** a base grid of cells holding ground elevation (real meters), a terrain code and inland water depth, with finer patches over airports and city cores. Open sea is any ground below sea level. Lookups: `groundAt`, `waterLevelAt`, `heightAt`; views and collision use the same functions.
 - **Airports:** ground polygons leveled into the map, plus exact objects for runways, taxiway lines, gates and buildings, so logic ("am I on runway 01?") does not depend on the grid.
 - **Objects:** buildings, landmarks and town pieces are solids with heights, drawn in both views and hit the same way.
@@ -227,7 +227,8 @@ H1 can be pulled forward at any time.
 | # | Step | Done when |
 |---|---|---|
 | S1 | Spatial lookups ([S1_PLAN.md](S1_PLAN.md)) | Lookup and draw cost do not grow with map size |
-| Later | Chunked loading, level of detail, bounded caches and more ([SCALING_IDEAS.md](SCALING_IDEAS.md)) | Each gets its own step and plan |
+| S2 | Chunked world loading ([S2_PLAN.md](S2_PLAN.md)) | The world loads and drops by region around the plane |
+| Later | Level of detail, bounded caches and more ([SCALING_IDEAS.md](SCALING_IDEAS.md)) | Each gets its own step and plan |
 
 S steps can go in between other phases; they change no gameplay.
 

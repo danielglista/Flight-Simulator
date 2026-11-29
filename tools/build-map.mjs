@@ -1,6 +1,8 @@
-// node tools/build-map.mjs [geoDistance] [baseCellM] [patchCellM]  -> tools/out/mid-atlantic-1-<geo>.bin, a shaded preview PNG, and a guardrail report
+// node tools/build-map.mjs [geoDistance] [baseCellM] [patchCellM]  -> tools/out/mid-atlantic-1-<geo>/ (an index and one
+// file per region and patch), also written to public/maps/mid-atlantic/ at the scales in scales.json; a shaded preview
+// PNG and a guardrail report.
 // Needs tools/raw/ne_10m_*.geojson and tools/raw/etopo_<col>_<row>.tile (see data/map/SOURCES.md).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
@@ -22,7 +24,7 @@ const { buildRoads, roadClass, roadLength } = await load('tools/map/roads.ts');
 const { cellAt } = await load('tools/map/skeleton.ts');
 const { Terrain } = await load('src/sim/world/terrain.ts');
 const { growConvex } = await load('src/sim/world/polygon.ts');
-const { generateBuildings, createRoadDistance, packBuildings, inRing } = await load('tools/map/buildings.ts');
+const { generateBuildings, createRoadDistance, inRing } = await load('tools/map/buildings.ts');
 const { project } = await load('tools/map/project.ts');
 const { buildLandmarks, landmarkClear } = await load('tools/map/landmarks.ts');
 const { districtCode } = await load('tools/map/districts.ts');
@@ -31,6 +33,9 @@ const { groundAt } = await load('src/sim/world/grid.ts');
 const { ROAD_WIDTH_M } = await load('src/config/map.ts');
 const { renderTerrain, renderCrop, renderLayered } = await load('tools/map/shade.ts');
 const { decodeFloatPredictorTile, sampleElevation } = await load('tools/map/tiff.ts');
+const { splitMap } = await load('tools/map/split.ts');
+const { midAtlanticAirports } = await load('src/sim/world/midAtlantic.ts');
+const { withAirports } = await load('src/sim/world/placeAirports.ts');
 
 const geo = Number(process.argv[2] ?? 25);
 
@@ -289,21 +294,26 @@ for (const [name, skel] of [['base', sk], ['patch', dcaPatch.skeleton]]) {
   writeFileSync(join(outDir, `crop-dc-${tag}.png`), encodePng(layered.width, layered.height, layered.data));
 }
 
-// Binary 'FSMAP2': JSON length, JSON meta, then for the base and each patch in meta order:
-// elevation (int16 LE), terrain (u8), water (u8).
-const layers = (k) => [Buffer.from(k.grid.elevation.buffer, k.grid.elevation.byteOffset, k.grid.elevation.byteLength), Buffer.from(k.grid.terrain), Buffer.from(k.grid.water)];
-const describe = (k) => ({ cols: k.grid.cols, rows: k.grid.rows, cellM: k.grid.cellSize, originKm: k.originKm });
-const meta = Buffer.from(JSON.stringify({ geoDistance: geo, scales, box: sf.box, grid, airports, roads, buildings: packBuildings(buildings), landmarks: [...landmarks, ...townPieces], base: describe(sk), patches: built.patches.map((p) => ({ id: p.id, kind: p.kind, ...describe(p.skeleton) })) }));
-const head2 = Buffer.alloc(10);
-head2.write('FSMAP2', 0, 'ascii');
-head2.writeUInt32LE(meta.length, 6);
-const file = Buffer.concat([head2, meta, ...layers(sk), ...built.patches.flatMap((p) => layers(p.skeleton))]);
-writeFileSync(join(outDir, `mid-atlantic-${tag}.bin`), file);
+// Every airport must sit dry and level on the ground as built. The game does not check: it never has the whole map.
+const whole = { ...ground, airports: [], roads, buildings, landmarks: [...landmarks, ...townPieces] };
+try {
+  withAirports(whole, midAtlanticAirports({ airports, buildingHeightScale: scales.buildingHeight }));
+  results.push({ name: 'airports fit the map', level: 'ok', message: `${airports.length} airports` });
+} catch (error) {
+  results.push({ name: 'airports fit the map', level: 'fail', message: error.message });
+}
+
+const files = splitMap({ index: { scales: { altitude: scales.altitude, geoDistance: geo }, buildingHeightScale: scales.buildingHeight, airports }, grid: whole });
+const write = (dir) => {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  for (const [name, bytes] of files) writeFileSync(join(dir, name), bytes);
+};
+write(join(outDir, `mid-atlantic-${tag}`));
 // The game loads one map: the build at the scales and cell sizes in scales.json, kept in the project.
 if (geo === sf.scales.geoDistance && grid.baseCellM === sf.grid.baseCellM && grid.patchCellM === sf.grid.patchCellM) {
-  mkdirSync(join(root, 'public', 'maps'), { recursive: true });
-  writeFileSync(join(root, 'public', 'maps', 'mid-atlantic.bin'), file);
-  console.log('wrote public/maps/mid-atlantic.bin');
+  write(join(root, 'public', 'maps', 'mid-atlantic'));
+  console.log(`wrote public/maps/mid-atlantic/ (${files.size} files)`);
 }
 writeFileSync(join(outDir, `guardrails-${tag}.json`), JSON.stringify(results, null, 2) + '\n');
 

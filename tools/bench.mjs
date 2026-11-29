@@ -6,8 +6,9 @@ import { runnerImport } from 'vite';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const load = async (p) => (await runnerImport(join(root, p))).module;
-const { parseMap } = await load('src/sim/world/mapFile.ts');
-const { midAtlanticGrid } = await load('src/sim/world/midAtlantic.ts');
+const { parseIndex, parsePatch, parseRegion, patchFile, regionFile } = await load('src/sim/world/mapFile.ts');
+const { midAtlanticAirports } = await load('src/sim/world/midAtlantic.ts');
+const { createRegionWorld } = await load('src/sim/world/regions.ts');
 const { sliceAlong } = await load('src/sim/world/slice.ts');
 const { bucketsOf, heightAt } = await load('src/sim/world/grid.ts');
 const { BUCKET_M, createObstacles } = await load('src/sim/world/obstacles.ts');
@@ -25,10 +26,20 @@ const time = (label, f, reps = 101) => {
   console.log(`${label.padEnd(52)} ${runs[reps >> 1].toFixed(3).padStart(9)} ms`);
 };
 
-const file = readFileSync(join(root, 'public/maps/mid-atlantic.bin'));
-const map = parseMap(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength));
-const scale = { altitude: map.altitudeScale, geoDistance: map.geoDistance };
-const real = midAtlanticGrid(map);
+// The built map with every region loaded.
+const bytes = (name) => {
+  const file = readFileSync(join(root, 'public/maps/mid-atlantic', name));
+  return file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength);
+};
+const index = parseIndex(JSON.parse(readFileSync(join(root, 'public/maps/mid-atlantic/index.json'), 'utf8')));
+const scale = index.scales;
+const world = createRegionWorld(index, midAtlanticAirports(index));
+const loadedPatches = index.patches.map((p) => parsePatch(bytes(patchFile(p.id)), p));
+const regions = index.regions.map(([cx, cy]) => parseRegion(bytes(regionFile(cx, cy))));
+for (const r of regions) world.add(r, loadedPatches);
+// The game's own grid object, not a copy of it, which would time differently. What stands on it, in one list each:
+const real = world.grid;
+const standing = { buildings: regions.flatMap((r) => r.buildings), landmarks: regions.flatMap((r) => r.landmarks) };
 
 // The USA load: copies of the real map's things laid out in an 8 x 8 block of maps, about 125 x 120 km.
 const width = real.cols * real.cellSize;
@@ -51,8 +62,8 @@ for (let n = 0; patches.length < 400; n++) {
   patches.push({ ...p, x: dx, y: dy });
 }
 const buildings = Array.from({ length: 1_000_000 }, (_, i) => {
-  const b = real.buildings[i % real.buildings.length];
-  const { dx, dy } = shift(Math.floor(i / real.buildings.length));
+  const b = standing.buildings[i % standing.buildings.length];
+  const { dx, dy } = shift(Math.floor(i / standing.buildings.length));
   return { ...b, x: b.x + dx, y: b.y + dy };
 });
 const moved = (l, dx, dy) => {
@@ -67,17 +78,18 @@ const moved = (l, dx, dy) => {
   };
 };
 const landmarks = Array.from({ length: 2600 }, (_, i) => {
-  const { dx, dy } = shift(Math.floor(i / real.landmarks.length));
-  return moved(real.landmarks[i % real.landmarks.length], dx, dy);
+  const { dx, dy } = shift(Math.floor(i / standing.landmarks.length));
+  return moved(standing.landmarks[i % standing.landmarks.length], dx, dy);
 });
-const usa = { ...real, airports, patches, buildings, landmarks };
+// The same terrain, with everything that stands on it in one part.
+const usa = { ...real, airports, patches, buildings, landmarks, store: { ...real.store, parts: [{ buildings, landmarks }] } };
 
 // Over Philadelphia, heading northeast.
 const craft = { x: 11194, y: 11778, heading: 0.7 };
 const view = CANVAS_PANELS.side.internal;
 
-for (const [name, grid] of [['built map', real], ['USA load', usa]]) {
-  console.log(`\n${name}: ${grid.airports.length} airports, ${grid.patches.length} patches, ${grid.buildings.length} buildings, ${grid.landmarks.length} landmarks`);
+for (const [name, grid, { buildings, landmarks }] of [['built map', real, standing], ['USA load', usa, usa]]) {
+  console.log(`\n${name}: ${grid.airports.length} airports, ${grid.patches.length} patches, ${buildings.length} buildings, ${landmarks.length} landmarks`);
   time('side-view terrain: 12 slices x 800 samples', () => {
     for (let l = 0; l < 12; l++) sliceAlong(grid, scale, { x: craft.x, y: craft.y + l * 50 }, craft.heading, 4000, 800);
   });
@@ -88,7 +100,7 @@ for (const [name, grid] of [['built map', real], ['USA load', usa]]) {
   time('1000 obstacleAt', () => {
     for (let i = 0; i < 1000; i++) obstacleAt(craft.x + i, craft.y);
   });
-  const filed = bucketsOf(grid.buildings, BUCKET_M, (b) => ({ minX: b.x, minY: b.y, maxX: b.x, maxY: b.y }));
+  const filed = bucketsOf(buildings, BUCKET_M, (b) => ({ minX: b.x, minY: b.y, maxX: b.x, maxY: b.y }));
   for (const [zoomName, zoom] of [['default zoom', DEFAULT_SIDE_ZOOM], ['widest zoom', SIDE_ZOOM_LEVELS.findIndex((m) => m === Math.max(...SIDE_ZOOM_LEVELS))]]) {
     // One frame's queries, as sideBuildings makes them: three skylines, then beside and crossed.
     const main = { w: sliceWindow(craft, view, zoom), lo: -SIDE_BUILDING_BESIDE_M, hi: SIDE_BUILDING_BESIDE_M };

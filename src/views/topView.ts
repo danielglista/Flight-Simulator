@@ -9,16 +9,21 @@ import {
   CHUNK_CELLS,
   groundAt,
   heightAt,
+  partsOf,
+  perPart,
   waterLevelAt,
   worldHeight,
   worldWidth,
   type GridPatch,
   type WorldGrid,
+  type WorldPart,
 } from '../sim/world/grid';
 import { createAirportLayer, type MapFrame, type Visible } from './airportLayer';
 import { createRoadLayer } from './roadLayer';
 import { createCityLayer } from './cityLayer';
 import { createLandmarkLayer } from './landmarkLayer';
+import { TERRAIN_BAKE_ROWS } from '../config/map';
+import { airportStructures } from '../sim/world/obstacles';
 import { clampZoom, metersPerPixel, screenToWorld, worldToScreen, zoomLabel, type Camera, type Point } from './camera';
 import { edgeArrow } from './edgeArrow';
 import { cloudTile } from './cloudTile';
@@ -30,7 +35,7 @@ import { drawScaleBar, drawText } from './overlay';
 import type { Craft } from '../sim/state';
 import { bugCrossing, topBugShown, turnNeeded } from './headingBug';
 import { turnTrack } from './turnLine';
-import { colorCells, colorChunk, reduce2x } from './terrainColors';
+import { colorCells, reduce2x } from './terrainColors';
 import { routeInfo, routeText, type Route } from './route';
 
 
@@ -67,9 +72,27 @@ export interface TopView {
     variationDeg?: number,
     /** Returns true when building tiles are still stand-ins or out of date and another frame would finish them. */
   ): boolean;
-  /** Builds every chunk, airport patch and sprite frame now, so none is built mid-flight. */
+  /** Builds every loaded chunk, airport patch and sprite frame now, so none is built mid-flight. */
   warm(sun: Sun): void;
+  /** How many terrain canvases and building tiles are held, for the debug panel. */
+  cached(): { readonly terrain: number; readonly tiles: number };
 }
+
+/** A block of cells being colored a few rows at a time, and the canvases made of it once whole. */
+interface Picture {
+  readonly grid: WorldGrid;
+  readonly col0: number;
+  readonly row0: number;
+  readonly width: number;
+  readonly height: number;
+  /** Full size first, then each half the one before. */
+  readonly tiers: Uint8ClampedArray[];
+  readonly canvases: HTMLCanvasElement[];
+  /** Rows colored so far. */
+  done: number;
+}
+
+const picture = (grid: WorldGrid, col0: number, row0: number, width: number, height: number): Picture => ({ grid, col0, row0, width, height, tiers: [new Uint8ClampedArray(width * height * 4)], canvases: [], done: 0 });
 
 function toCanvas(data: Uint8ClampedArray, width: number, height: number = width): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
@@ -86,47 +109,56 @@ export function createTopView(grid: WorldGrid, scale: ScaleConfig): TopView {
   const nx = Math.ceil(grid.cols / CHUNK_CELLS);
   const ny = Math.ceil(grid.rows / CHUNK_CELLS);
 
-  // Per chunk: [full, half, quarter] pixel data, and the offscreen canvases built from them.
-  const data = new Map<number, Uint8ClampedArray[]>();
-  const canvases = new Map<string, HTMLCanvasElement>();
+  // One picture per loaded chunk, and per fine patch (E3): patches are drawn over the base chunks when zoomed in
+  // enough to show the difference. Both go when their region does.
+  const chunks = new Map<string, { readonly cx: number; readonly cy: number; readonly picture: Picture }>();
+  const patches = new Map<GridPatch, Picture>();
+  let seenParts: readonly WorldPart[] | null = null;
+  let seenPatches: readonly GridPatch[] | undefined;
 
-  /** tier 0: 1 px per cell, 1: 2 cells per px, 2: 4 cells per px. */
-  function chunkCanvas(cx: number, cy: number, tier: number): HTMLCanvasElement {
-    const key = `${cx},${cy},${tier}`;
-    const cached = canvases.get(key);
-    if (cached) return cached;
-    const id = cy * nx + cx;
-    let tiers = data.get(id);
-    if (!tiers) {
-      tiers = [colorChunk(grid, scale, cx, cy)];
-      data.set(id, tiers);
+  function sync(): void {
+    if (partsOf(grid) === seenParts && grid.patches === seenPatches) return;
+    seenParts = partsOf(grid);
+    seenPatches = grid.patches;
+    const wanted = new Map<string, readonly [number, number]>();
+    if (grid.store) for (const r of grid.store.parts) wanted.set(r.id, [r.cx, r.cy]);
+    else for (let cy = 0; cy < ny; cy++) for (let cx = 0; cx < nx; cx++) wanted.set(`${cx},${cy}`, [cx, cy]);
+    for (const id of chunks.keys()) if (!wanted.has(id)) chunks.delete(id);
+    for (const [id, [cx, cy]] of wanted) {
+      if (!chunks.has(id)) chunks.set(id, { cx, cy, picture: picture(grid, cx * CHUNK_CELLS, cy * CHUNK_CELLS, CHUNK_CELLS, CHUNK_CELLS) });
     }
-    while (tiers.length <= tier) {
-      const last = tiers[tiers.length - 1] as Uint8ClampedArray;
-      tiers.push(reduce2x(last, CHUNK_CELLS / 2 ** (tiers.length - 1)));
+    for (const p of patches.keys()) if (!grid.patches?.includes(p)) patches.delete(p);
+    for (const p of grid.patches ?? []) if (!patches.has(p)) patches.set(p, picture(p.grid, 0, 0, p.grid.cols, p.grid.rows));
+  }
+
+  /** Colors up to `rows` more rows, from the south up. */
+  function paint(p: Picture, rows: number): void {
+    const n = Math.min(rows, p.height - p.done);
+    const strip = colorCells(p.grid, scale, p.col0, p.row0 + p.done, p.width, n);
+    p.tiers[0]?.set(strip, (p.height - p.done - n) * p.width * 4);
+    p.done += n;
+  }
+
+  const unpainted = (): Picture | undefined => [...[...chunks.values()].map((c) => c.picture), ...patches.values()].find((p) => p.done < p.height);
+
+  /** The canvas of one tier (0: 1 px per cell, 1: 2 cells per px, 2: 4 cells per px), or null until colored. */
+  function canvasOf(p: Picture, tier: number): HTMLCanvasElement | null {
+    if (p.done < p.height) return null;
+    let canvas = p.canvases[tier];
+    if (!canvas) {
+      while (p.tiers.length <= tier) p.tiers.push(reduce2x(p.tiers[p.tiers.length - 1] as Uint8ClampedArray, p.width / 2 ** (p.tiers.length - 1)));
+      p.canvases[tier] = canvas = toCanvas(p.tiers[tier] as Uint8ClampedArray, p.width / 2 ** tier, p.height / 2 ** tier);
     }
-    const canvas = toCanvas(tiers[tier] as Uint8ClampedArray, CHUNK_CELLS / 2 ** tier);
-    canvases.set(key, canvas);
     return canvas;
   }
 
-  // Fine patches (E3): one canvas each, drawn over the base chunks when zoomed in enough to show the difference.
-  const patchCanvases = new Map<string, HTMLCanvasElement>();
-  function patchCanvas(p: GridPatch): HTMLCanvasElement {
-    let c = patchCanvases.get(p.id);
-    if (!c) {
-      c = toCanvas(colorCells(p.grid, scale, 0, 0, p.grid.cols, p.grid.rows), p.grid.cols, p.grid.rows);
-      patchCanvases.set(p.id, c);
-    }
-    return c;
-  }
-
   const airportLayer = createAirportLayer(grid.airports);
-  const roadLayer = createRoadLayer(grid.roads ?? []);
-  const cityLayer = createCityLayer(grid.buildings ?? []);
-  const landmarkLayer = createLandmarkLayer(grid.landmarks ?? [], (x, y) => heightAt(grid, scale, x, y));
+  const roadLayer = createRoadLayer(() => partsOf(grid));
+  const cityLayer = createCityLayer(() => partsOf(grid));
+  const groundOf = (x: number, y: number): number => heightAt(grid, scale, x, y);
+  const landmarksOf = perPart((part) => createLandmarkLayer(part.landmarks ?? [], groundOf));
   // Airport buildings stand on the pavement, so they are drawn after the airports (E7.9).
-  const structureLayer = createLandmarkLayer(grid.airports.flatMap((a) => (a.structures ? [a.structures] : [])), (x, y) => heightAt(grid, scale, x, y));
+  const structureLayer = createLandmarkLayer(airportStructures(grid), groundOf);
   const sprites = createPlaneSprites();
   /** Current plane size step; kept between frames for the hysteresis. */
   let planeTier = 0;
@@ -151,13 +183,13 @@ export function createTopView(grid: WorldGrid, scale: ScaleConfig): TopView {
     const oy = Math.round(nw.y);
     const chunkPx = chunkWorld / mpp;
     const tier = mpp >= 40 ? 2 : mpp >= 20 ? 1 : 0;
-    for (let cy = 0; cy < ny; cy++) {
-      for (let cx = 0; cx < nx; cx++) {
-        const dx = ox + cx * chunkPx;
-        const dy = oy + (ny - 1 - cy) * chunkPx;
-        if (dx >= area.right || dy >= area.bottom || dx + chunkPx <= area.left || dy + chunkPx <= area.top) continue;
-        ctx.drawImage(chunkCanvas(cx, cy, tier), dx, dy, chunkPx, chunkPx);
-      }
+    // What is not loaded, or not yet colored, shows as the sea behind it.
+    for (const { cx, cy, picture } of chunks.values()) {
+      const dx = ox + cx * chunkPx;
+      const dy = oy + (ny - 1 - cy) * chunkPx;
+      if (dx >= area.right || dy >= area.bottom || dx + chunkPx <= area.left || dy + chunkPx <= area.top) continue;
+      const canvas = canvasOf(picture, tier);
+      if (canvas) ctx.drawImage(canvas, dx, dy, chunkPx, chunkPx);
     }
     for (const p of tier === 0 ? (grid.patches ?? []) : []) {
       const left = Math.round(ox + p.x / mpp);
@@ -165,7 +197,9 @@ export function createTopView(grid: WorldGrid, scale: ScaleConfig): TopView {
       const top = Math.round(oy + (ny * chunkWorld - p.y - p.grid.rows * p.grid.cellSize) / mpp);
       const bottom = Math.round(oy + (ny * chunkWorld - p.y) / mpp);
       if (left >= area.right || top >= area.bottom || right <= area.left || bottom <= area.top) continue;
-      ctx.drawImage(patchCanvas(p), left, top, right - left, bottom - top);
+      const colored = patches.get(p);
+      const canvas = colored && canvasOf(colored, 0);
+      if (canvas) ctx.drawImage(canvas, left, top, right - left, bottom - top);
     }
     return { ox, oy, mpp, mapHeight: ny * chunkWorld };
   }
@@ -454,10 +488,13 @@ export function createTopView(grid: WorldGrid, scale: ScaleConfig): TopView {
       ctx.translate(view.width / 2, view.height / 2);
       ctx.rotate(-rotation);
       ctx.translate(-view.width / 2, -view.height / 2);
+      sync();
+      const next = unpainted();
+      if (next) paint(next, TERRAIN_BAKE_ROWS);
       const frame = drawTerrain(ctx, view, { x: camera.x, y: camera.y, zoom: camera.zoom }, area);
       roadLayer.draw(ctx, frame, sun);
-      const unfinished = cityLayer.draw(ctx, frame, area, sun);
-      landmarkLayer.draw(ctx, frame, area, sun);
+      const stale = cityLayer.draw(ctx, frame, area, sun);
+      for (const part of partsOf(grid)) landmarksOf(part).draw(ctx, frame, area, sun);
       // Haze: a pale veil over the terrain and roads, so airports stay crisp.
       const haze = DEPTH_FX.haze ? hazeAlpha(side.craft.z) : 0;
       if (haze > 0) {
@@ -494,7 +531,7 @@ export function createTopView(grid: WorldGrid, scale: ScaleConfig): TopView {
         ctx.translate(view.width / 2, view.height / 2);
         ctx.rotate(-rotation);
         ctx.translate(-view.width / 2, -view.height / 2);
-        landmarkLayer.drawOverhead(ctx, frame, side.craft, sun);
+        for (const part of partsOf(grid)) landmarksOf(part).drawOverhead(ctx, frame, side.craft, sun);
         ctx.restore();
       }
       drawOverlays(ctx, view, camera, cursor);
@@ -502,16 +539,22 @@ export function createTopView(grid: WorldGrid, scale: ScaleConfig): TopView {
         drawText(ctx, 'FREE LOOK - C to follow', view.width / 2, 16, 'center');
         drawEdgeArrow(ctx, view, plane);
       }
-      return unfinished;
+      return stale || unpainted() !== undefined;
     },
     warm(sun) {
-      for (let cy = 0; cy < ny; cy++) for (let cx = 0; cx < nx; cx++) for (let t = 0; t < 3; t++) chunkCanvas(cx, cy, t);
-      for (const p of grid.patches ?? []) patchCanvas(p);
+      sync();
+      for (let p = unpainted(); p; p = unpainted()) paint(p, p.height);
+      for (const { picture } of chunks.values()) for (let t = 0; t < 3; t++) canvasOf(picture, t);
+      for (const p of patches.values()) canvasOf(p, 0);
       airportLayer.warm();
       cityLayer.warm(sun);
       sprites.warm();
       cloudCanvas(false);
       cloudCanvas(true);
     },
+    cached: () => ({
+      terrain: [...[...chunks.values()].map((c) => c.picture), ...patches.values()].reduce((n, p) => n + p.canvases.filter(Boolean).length, 0),
+      tiles: cityLayer.size(),
+    }),
   };
 }

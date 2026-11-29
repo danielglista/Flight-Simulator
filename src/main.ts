@@ -11,7 +11,7 @@ import { createApLamps, type ApLamps, type ApModeName } from './app/apLamps';
 import { createZoomButtons, type ZoomButtons } from './app/zoomButtons';
 import { runwayEnd } from './views/runwaySelect';
 import { hsiGuide, hsiSentence, type HsiGuide } from './views/hsiData';
-import { fetchWithProgress } from './app/loadMap';
+import { createStream, fetchBytes, type RegionStream } from './app/stream';
 import { MID_ATLANTIC_URL } from './config/map';
 import { SCALES, type ScaleConfig } from './config/scales';
 import { attachKeyboard } from './input/keyboard';
@@ -19,8 +19,9 @@ import { attachMapPointer } from './input/mapPointer';
 import { attachSidePointer } from './input/sidePointer';
 import type { SimWorld } from './sim/step';
 import { heightAt, worldHeight, worldWidth, type WorldGrid } from './sim/world/grid';
-import { parseMap } from './sim/world/mapFile';
-import { midAtlanticGrid } from './sim/world/midAtlantic';
+import { INDEX_FILE, parseIndex } from './sim/world/mapFile';
+import { midAtlanticAirports } from './sim/world/midAtlantic';
+import { createRegionWorld, type RegionWorld } from './sim/world/regions';
 import { groundKindAt } from './sim/world/groundKind';
 import { createObstacles } from './sim/world/obstacles';
 import { withAirports } from './sim/world/placeAirports';
@@ -59,26 +60,38 @@ import { createTopView } from './views/topView';
 
 const params = new URLSearchParams(location.search);
 
+const cover = document.getElementById('loading');
+function loadFailed(error: unknown): void {
+  if (!cover) return;
+  cover.hidden = false;
+  cover.textContent = `Could not load the map: ${error instanceof Error ? error.message : String(error)}. Open ?map=test for the test island.`;
+}
+
+interface Loaded {
+  readonly grid: WorldGrid;
+  readonly scales: ScaleConfig;
+  /** The generated map comes by region (S2): its stream, and what is held. The test island is all here. */
+  readonly streamed?: { readonly regions: RegionWorld; readonly stream: RegionStream; readonly total: number };
+}
+
 /** `?map=test` is the hand-made island; anything else is the generated Mid-Atlantic (E3). */
-async function loadWorld(): Promise<{ grid: WorldGrid; scales: ScaleConfig }> {
-  const status = document.getElementById('loading');
+async function loadWorld(): Promise<Loaded> {
   if (params.get('map') === 'test') {
     return { grid: withAirports(buildTestMap(), [buildTestAirport()]), scales: SCALES };
   }
+  const base = import.meta.env.BASE_URL + MID_ATLANTIC_URL;
+  const load = (file: string): Promise<ArrayBuffer> => fetchBytes(base + file);
   try {
-    const buffer = await fetchWithProgress(import.meta.env.BASE_URL + MID_ATLANTIC_URL, (done) => {
-      if (status && done !== null) status.textContent = `Loading map ${Math.round(done * 100)}%`;
-    });
-    const map = parseMap(buffer);
-    const loaded = { grid: midAtlanticGrid(map), scales: { altitude: map.altitudeScale, geoDistance: map.geoDistance } };
-    return loaded;
+    const index = parseIndex(JSON.parse(new TextDecoder().decode(await load(INDEX_FILE))));
+    const regions = createRegionWorld(index, midAtlanticAirports(index));
+    return { grid: regions.grid, scales: index.scales, streamed: { regions, stream: createStream(regions, index, load, loadFailed), total: index.regions.length } };
   } catch (error) {
-    if (status) status.textContent = `Could not load the map: ${error instanceof Error ? error.message : String(error)}. Open ?map=test for the test island.`;
+    loadFailed(error);
     throw error;
   }
 }
 
-const { grid, scales } = await loadWorld();
+const { grid, scales, streamed } = await loadWorld();
 const world: SimWorld = {
   width: worldWidth(grid),
   height: worldHeight(grid),
@@ -95,6 +108,13 @@ const chosen = pickStart(STARTS, params.get('start'), params.get('airport'));
 if (!chosen) throw new Error('The map has no runway to start on');
 const pageStart = chosen.spec;
 const bounds = world;
+// Only the ring round the start is loaded and warmed up.
+await streamed?.stream.settle(pageStart.x, pageStart.y, (done) => {
+  if (cover) cover.textContent = `Loading map ${Math.round(done * 100)}%`;
+}).catch((error: unknown) => {
+  loadFailed(error);
+  throw error;
+});
 const crashBanner = attachCrashBanner(grid, scales);
 const syncBanner = (): void => crashBanner.update(loop.state);
 const topView = createTopView(grid, scales);
@@ -368,6 +388,15 @@ const loop = createLoop({
   clearKeys: () => keyboard.keys.clear(),
   startPaused: !document.hasFocus(),
   start: pageStart,
+  need: streamed && ((x, y) => streamed.stream.need(x, y)),
+  onWaiting: (waiting) => {
+    // What has just arrived is built while the cover is still up.
+    if (!waiting) topView.warm(currentSun());
+    if (cover) {
+      cover.textContent = 'Loading map';
+      cover.hidden = !waiting;
+    }
+  },
 });
 // Camera and plane both come from one snapshot, so they cannot disagree.
 const currentCraft = () => loop.snapshot();
@@ -485,7 +514,14 @@ sideZoomButtons = createZoomButtons({
   zoom: () => sideZoom,
   onZoom: zoomSide,
 });
-const debug = createDebugPanel({ loop, scales: scales, timing, heightAt: world.heightAt, groundKind: world.groundKind, starts: STARTS, onDisplayChange: () => panels.instruments.requestDraw() });
+const mapDebug = streamed && {
+  stream: streamed.stream,
+  status: (): string => {
+    const held = topView.cached();
+    return `regions          ${streamed.regions.grid.store?.parts.length ?? 0} of ${streamed.total}\nterrain canvases ${held.terrain}\nbuilding tiles   ${held.tiles}`;
+  },
+};
+const debug = createDebugPanel({ loop, scales, map: mapDebug, timing, heightAt: world.heightAt, groundKind: world.groundKind, starts: STARTS, onDisplayChange: () => panels.instruments.requestDraw() });
 
 // While running, the loop draws every frame. Draw on demand only when paused.
 const redrawBoth = (): void => {
@@ -535,4 +571,4 @@ attachSidePointer({
 attachPause(loop);
 loop.start();
 // The cover stays up through the warm-up above, which takes a few seconds on the big map.
-document.getElementById('loading')?.remove();
+if (cover) cover.hidden = true;

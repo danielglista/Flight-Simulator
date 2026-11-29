@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import mapUrl from '../public/maps/mid-atlantic.bin?inline';
 import landmarksJson from '../data/map/landmarks.json';
 import { LANDMARK_COLORS } from '../src/config/palette';
 import { sweepContact } from '../src/sim/contact';
 import { terrainAhead } from '../src/sim/flight/terrain';
 import { createGrid, groundAt, heightAt, type WorldGrid } from '../src/sim/world/grid';
-import { parseMap, type LandmarkSolid } from '../src/sim/world/mapFile';
-import { midAtlanticGrid } from '../src/sim/world/midAtlantic';
+import type { LandmarkSolid } from '../src/sim/world/mapFile';
+import { builtMap } from './builtMap';
 import { createObstacles, landmarkCircle, solidBox, solidCorners, solidTopAt } from '../src/sim/world/obstacles';
 import { buildLandmarks, landmarkClear } from '../tools/map/landmarks';
 import { validateLandmarks } from '../tools/map/validate';
@@ -76,9 +75,7 @@ describe('a landmark as a thing to hit', () => {
 });
 
 describe('the Washington Monument on the built map', () => {
-  const bytes = Uint8Array.from(atob(mapUrl.slice(mapUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0));
-  const map = parseMap(bytes.buffer);
-  const built = midAtlanticGrid(map);
+  const built = builtMap().grid;
   it('stands at the DC center, about 56 m tall, with no ordinary building on its grounds', () => {
     const m = built.landmarks!.find((l) => l.id === 'washington-monument')!;
     expect(Math.abs(m.x - 4723)).toBeLessThan(2);
@@ -106,8 +103,7 @@ describe('round solids and the Capitol', () => {
     expect(() => validateLandmarks({ footprintScale: 2.5, landmarks: [bad] }, ['dc'])).toThrow(/round/);
   });
   it('stands on the built map with the statue about 29 m up and no ordinary building around it', () => {
-    const bytes = Uint8Array.from(atob(mapUrl.slice(mapUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0));
-    const built = midAtlanticGrid(parseMap(bytes.buffer));
+    const built = builtMap().grid;
     const c = built.landmarks!.find((l) => l.id === 'us-capitol')!;
     expect(createObstacles(built, scale)(c.x, c.y)).toBeCloseTo(groundAt(built, scale, c.x, c.y) + 88 / 3, 1);
     expect(built.buildings!.filter((b) => Math.hypot(b.x - c.x, b.y - c.y) < 68)).toEqual([]);
@@ -127,8 +123,7 @@ describe('prisms, the Lincoln Memorial and the Pentagon', () => {
     expect(of([0, 0, 0, 10, 10, 0])).toThrow(/counterclockwise/);
     expect(of([0, 0, 10, 0, 0, 20])().landmarks[0]!.solids[0]).toMatchObject({ x: 5, y: 10, w: 10, d: 20 });
   });
-  const bytes = Uint8Array.from(atob(mapUrl.slice(mapUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0));
-  const built = midAtlanticGrid(parseMap(bytes.buffer));
+  const built = builtMap().grid;
   const hit = createObstacles(built, scale);
   const named = (id: string) => built.landmarks!.find((l) => l.id === id)!;
   it('has an open courtyard in the Pentagon and walls about 8 m up around it', () => {
@@ -165,8 +160,7 @@ describe('turned solids', () => {
 });
 
 describe('the Philadelphia landmarks', () => {
-  const bytes = Uint8Array.from(atob(mapUrl.slice(mapUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0));
-  const built = midAtlanticGrid(parseMap(bytes.buffer));
+  const built = builtMap().grid;
   const hit = createObstacles(built, scale);
   const named = (id: string) => built.landmarks!.find((l) => l.id === id)!;
   const bridge = named('ben-franklin-bridge');
@@ -256,8 +250,7 @@ describe('the Philadelphia landmarks', () => {
 });
 
 describe('the boxes that let far landmarks be skipped', () => {
-  const bytes = Uint8Array.from(atob(mapUrl.slice(mapUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0));
-  const built = midAtlanticGrid(parseMap(bytes.buffer));
+  const built = builtMap().grid;
   it('hold every point where a solid has a surface, and every corner within the landmark circle', () => {
     const faults: string[] = [];
     for (const l of built.landmarks!) {
@@ -278,8 +271,7 @@ describe('the boxes that let far landmarks be skipped', () => {
 });
 
 describe('the Jefferson Memorial and the White House', () => {
-  const bytes = Uint8Array.from(atob(mapUrl.slice(mapUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0));
-  const built = midAtlanticGrid(parseMap(bytes.buffer));
+  const built = builtMap().grid;
   const hit = createObstacles(built, scale);
   const named = (id: string) => built.landmarks!.find((l) => l.id === id)!;
   const top = (id: string, px = 0, py = 0): number => {

@@ -3,7 +3,7 @@ import { SIDE_WINDOW_COLOR, type Rgb } from '../config/palette';
 import type { ScaleConfig } from '../config/scales';
 import type { Sun } from '../config/sun';
 import type { Craft } from '../sim/state';
-import { bucketsOf, groundAt, type WorldGrid } from '../sim/world/grid';
+import { bucketsOf, groundAt, partsOf, perPart, type WorldGrid } from '../sim/world/grid';
 import type { MapBuilding } from '../sim/world/mapFile';
 import { BUCKET_M } from '../sim/world/obstacles';
 import { roofColor } from './cityLayer';
@@ -150,8 +150,8 @@ interface Shown {
 
 export function createSideBuildings(grid: WorldGrid, scale: ScaleConfig): SideBuildings {
   // Filed by their middles, which is what a band is asked about.
-  const buildings = bucketsOf(grid.buildings ?? [], BUCKET_M, (b) => ({ minX: b.x, minY: b.y, maxX: b.x, maxY: b.y }));
-  const grounds = new Map<MapBuilding, number>();
+  const filed = perPart((part) => bucketsOf(part.buildings ?? [], BUCKET_M, (b) => ({ minX: b.x, minY: b.y, maxX: b.x, maxY: b.y })));
+  const grounds = new WeakMap<MapBuilding, number>();
   const groundOf = (b: MapBuilding): number => {
     let g = grounds.get(b);
     if (g === undefined) {
@@ -167,7 +167,7 @@ export function createSideBuildings(grid: WorldGrid, scale: ScaleConfig): SideBu
     const dx = Math.sin(w.heading);
     const dy = Math.cos(w.heading);
     // A meter to spare, so rounding at a square's edge loses nothing.
-    for (const b of buildings.within(w.origin, w.heading, -101, w.length + 101, lo - 1, hi + 1)) {
+    for (const b of partsOf(grid).flatMap((part) => filed(part).within(w.origin, w.heading, -101, w.length + 101, lo - 1, hi + 1))) {
       // Cheap rejection first: this runs over thousands each frame.
       const left = -(b.x - w.origin.x) * dy + (b.y - w.origin.y) * dx;
       if (left < lo || left > hi) continue;
@@ -193,7 +193,7 @@ export function createSideBuildings(grid: WorldGrid, scale: ScaleConfig): SideBu
 
   // Wall colors, lit and mixed toward the haze, worked out once per building, wall and haze amount for each sun: this
   // runs for thousands a frame.
-  const mixed = new Map<number, Map<MapBuilding, string[]>>();
+  const mixed = new Map<number, WeakMap<MapBuilding, string[]>>();
   let mixedFor: Sun | null = null;
   function hazed(b: MapBuilding, wall: Wall, haze: Rgb, amount: number, sun: Sun): string {
     if (sun !== mixedFor) {
@@ -202,7 +202,7 @@ export function createSideBuildings(grid: WorldGrid, scale: ScaleConfig): SideBu
     }
     let at = mixed.get(amount);
     if (!at) {
-      at = new Map();
+      at = new WeakMap();
       mixed.set(amount, at);
     }
     let faces = at.get(b);

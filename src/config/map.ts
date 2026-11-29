@@ -1,7 +1,18 @@
 /** Loading and joining the generated map (E3). All numbers provisional. */
 
-/** The map the page loads, relative to the site root. Written by `node tools/build-map.mjs`. */
-export const MID_ATLANTIC_URL = 'maps/mid-atlantic.bin';
+/** The folder of the map the page loads, relative to the site root. Written by `node tools/build-map.mjs`. */
+export const MID_ATLANTIC_URL = 'maps/mid-atlantic/';
+
+/**
+ * Streaming (S2), in region sides from the plane (a region is 5.12 km): regions closer than `load` are loaded, those
+ * at `drop` or farther are dropped. The small ring is a debug setting.
+ */
+export const STREAM_RING = { load: 2, drop: 3 } as const;
+export const STREAM_RING_SMALL = { load: 1.25, drop: 1.5 } as const;
+/** The sim waits unless the plane's region and this many around it are in. */
+export const STREAM_REQUIRE = 1;
+/** Rows of terrain colored per frame for a region that has just arrived. */
+export const TERRAIN_BAKE_ROWS = 32;
 
 /** Ground heights of a fine patch blend into the base grid over this far inside its edge, world m. */
 export const PATCH_BLEND_M = 80;

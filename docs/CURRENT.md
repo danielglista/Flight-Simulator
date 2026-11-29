@@ -6,11 +6,11 @@ A map of what the game does now and which file owns it. Detailed numbers live in
 
 ## Status
 
-- **Built:** phases A to D (flight model, ground roll, landing, flaps and gear, the instrument panel, autopilot), E1 to E3 (Mid-Atlantic map, DCA and PHL), E5 (cities), E6 (landmarks), E6B.1 to E6B.4 (two towns, Salisbury airport SBY), E7 (polygon airports, PHL's two runways, taxiways, gates, airport buildings), E8 (sun and shadows), S1 (spatial lookups).
+- **Built:** phases A to D (flight model, ground roll, landing, flaps and gear, the instrument panel, autopilot), E1 to E3 (Mid-Atlantic map, DCA and PHL), E5 (cities), E6 (landmarks), E6B.1 to E6B.4 (two towns, Salisbury airport SBY), E7 (polygon airports, PHL's two runways, taxiways, gates, airport buildings), E8 (sun and shadows), S1 (spatial lookups), S2 (chunked world loading).
 - **Next:** your look at E6B by hand, then E4 (scale tuning by flying) and the E7 taxi check (`E7_PLAN.md` §11.11).
 - **Open decision:** V/S scale, `world` or `altimeter` (`VS_MODE` in `config/display.ts`; then delete the other mode and its debug checkbox).
 - **Checks owed by hand:** almost nothing has been flown by a person. Scripted tests fly takeoffs, landings, a circuit and DCA to PHL. Owed: takeoff and landing feel, flaps and gear, the panel at 1280 x 720, taxiing E7, flying past the E6B towns.
-- **Tests:** about 920, plus typecheck. The slow 5 m patch test can time out on a busy machine.
+- **Tests:** about 935, plus typecheck. The slow 5 m patch test can time out on a busy machine.
 
 ## Controls
 
@@ -46,6 +46,7 @@ Keys are physical (`event.code`); text fields never steer. Input bindings: `inpu
 - `contact.ts`: ground contact. A failed touchdown check is a crash; buildings and landmarks are solid (`world/obstacles.ts`).
 - `sun.ts`: a 12 min day, sunrise to sunset, then back to sunrise.
 - `world/`: the map at runtime (`mapFile.ts`), airports (`airport.ts`, `midAtlantic.ts`, `midAtlanticBuildings.ts`), starts (`startList.ts`, `starts.ts`), ground kind, test island (`testMap.ts`).
+- Streaming (S2): `world/regions.ts` holds the loaded regions, and terrain and obstacle lookups read through them (flat and dry where nothing is loaded). `app/loop.ts` runs no step until the regions round the plane are in; start, restart and click-to-place wait the same way, behind the loading cover.
 - Lookups cost what is near, not the whole map: `bucketsOf` in `world/grid.ts` files airports, patches, buildings and landmarks (short lists are just walked). Scaling check: `node tools/bench.mjs`.
 - On purpose: no wind, no spins, no damage.
 
@@ -61,7 +62,8 @@ Keys are physical (`event.code`); text fields never steer. Input bindings: `inpu
 
 ## The map
 
-- Built offline: `node tools/build-map.mjs` reads `data/map/*.json` and writes `public/maps/mid-atlantic.bin`. **Rebuild after changing map data.** Validation in `tools/map/validate.ts`.
+- Built offline: `node tools/build-map.mjs` reads `data/map/*.json` and writes `public/maps/mid-atlantic/`: an index and one file per region and patch (`tools/map/split.ts`, read by `sim/world/mapFile.ts`). **Rebuild after changing map data.** Validation in `tools/map/validate.ts`; the build and the tests check that airports sit dry and level.
+- The game loads a ring of regions round the plane and drops far ones (`app/stream.ts`, sizes in `config/map.ts`); the debug panel can shrink the ring. Free look past it shows flat sea.
 - Scales (`config/scales.ts`): distance 1:25, height 1:5, airports 1:2, buildings plan 1:2.5 and height 1:3.
 - Cities: districts and housing density (`data/map/districts.json`, `tools/map/districts.ts`), generated buildings (`tools/map/buildings.ts`), highways (`data/map/roads.json`, `tools/map/roads.ts`), landmarks (`data/map/landmarks.json`).
 - Towns: Salisbury and Frederick (`data/map/towns.json`), built from kit pieces (`data/map/kit.json`) plus houses (`tools/map/towns.ts`).

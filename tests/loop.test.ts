@@ -26,6 +26,39 @@ const frames = (loop: Loop, from: number, n: number): number => {
 };
 
 describe('loop', () => {
+  it('flies the same whether the map comes at once or slowly (S2)', () => {
+    const flight = (slow: boolean): string => {
+      let frame = 0;
+      let waits = 0;
+      const keys = createKeyState();
+      const loop = createLoop({
+        world: B,
+        draw: () => {},
+        requestDraw: () => {},
+        sampleKeys: () => keys.sample(),
+        clearKeys: () => keys.clear(),
+        // Slow: the map is missing for stretches, and a new place takes a while.
+        need: (x) => !slow || (frame % 7 > 3 && (x < 3000 || frame > 150)),
+        onWaiting: (w) => void (waits += w ? 1 : 0),
+      });
+      const given = new Set<number>();
+      // Each command once, at its step: frames keep coming while the sim waits.
+      const at = (tick: number, command: Parameters<typeof loop.send>[0]): void => {
+        if (loop.state.tick !== tick || given.has(tick)) return;
+        given.add(tick);
+        loop.send(command);
+      };
+      for (let t = 0; loop.state.tick < 200; frame++) {
+        loop.frame((t += DT));
+        at(60, { kind: 'place', x: 4000, y: 100 });
+        at(120, { kind: 'rotate', by: 0.5 });
+      }
+      expect(waits > 0).toBe(slow);
+      expect(loop.state.craft.x).toBeGreaterThan(3000);
+      return JSON.stringify(loop.state);
+    };
+    expect(flight(true)).toBe(flight(false));
+  });
   it('runs no steps while paused and does not jump on resume', () => {
     const { loop } = make();
     const t = frames(loop, 0, 10);

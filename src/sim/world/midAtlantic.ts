@@ -2,10 +2,7 @@ import { RUNWAY_WIDTH_MULT } from '../../config/map';
 import { buildAirport, type Airport, type AirportDef, type Vec2 } from './airport';
 import { MID_ATLANTIC_BUILDINGS, type ST } from './midAtlanticBuildings';
 import type { MapAirport } from './mapFile';
-import { withAirports } from './placeAirports';
 import { Terrain } from './terrain';
-import type { GameMap } from './mapFile';
-import type { WorldGrid } from './grid';
 
 /**
  * The layouts of the Mid-Atlantic airports: runways, taxiways, aprons, gates (E7_PLAN §11) and
@@ -265,8 +262,10 @@ export function midAtlanticDef(placed: MapAirport, buildingHeightScale: number):
   };
 }
 
-/** The map with its airports laid on it. Throws, naming the airport, if one does not fit the ground the map made. */
-export function midAtlanticGrid(map: GameMap): WorldGrid {
-  const airports: Airport[] = map.airports.map((a) => buildAirport(midAtlanticDef(a, map.buildingHeightScale)));
-  return withAirports(map.grid, airports);
+/**
+ * The airports where the map placed them. Whether each fits the ground there is checked by the map build and the tests
+ * (`withAirports`), not here: the game never has the whole map to look at.
+ */
+export function midAtlanticAirports(map: { readonly airports: readonly MapAirport[]; readonly buildingHeightScale: number }): Airport[] {
+  return map.airports.map((a) => buildAirport(midAtlanticDef(a, map.buildingHeightScale)));
 }

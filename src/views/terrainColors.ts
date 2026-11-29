@@ -1,6 +1,6 @@
 import { SEA_COLOR, TERRAIN_COLORS, waterColor, type Rgb } from '../config/palette';
 import type { ScaleConfig } from '../config/scales';
-import { CHUNK_CELLS, elevationAtCell, waterLevelAtCell, type WorldGrid } from '../sim/world/grid';
+import { CHUNK_CELLS, elevationAtCell, terrainAtCell, waterLevelAtCell, type WorldGrid } from '../sim/world/grid';
 import { Terrain } from '../sim/world/terrain';
 
 /**
@@ -119,7 +119,7 @@ export function colorCells(
       const col = col0 + x;
       let color: Rgb = SEA_COLOR;
       if (col < grid.cols && row < grid.rows) {
-        const code = grid.terrain[row * grid.cols + col] ?? Terrain.seabed;
+        const code = terrainAtCell(grid, col, row);
         const level = waterLevelAtCell(grid, col, row);
         if (!Number.isNaN(level)) {
           // Wet: colored by depth, so shelves and river beds show. No hillshade or contours.

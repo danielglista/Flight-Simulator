@@ -1,16 +1,10 @@
 import { describe, expect, it } from 'vitest';
-// The built map, inlined: tests have no file access.
-import mapUrl from '../public/maps/mid-atlantic.bin?inline';
 import { airportAt, bucketsOf, patchAt, worldHeight, worldWidth } from '../src/sim/world/grid';
 import { airportContains, fineSurfaceAt, OFF_AIRPORT } from '../src/sim/world/airport';
-import { parseMap } from '../src/sim/world/mapFile';
-import { midAtlanticGrid } from '../src/sim/world/midAtlantic';
 import { BUCKET_M, createObstacles, landmarksAndStructures, solidTopAt } from '../src/sim/world/obstacles';
+import { builtMap } from './builtMap';
 
-const bytes = Uint8Array.from(atob(mapUrl.slice(mapUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0));
-const map = parseMap(bytes.buffer);
-const grid = midAtlanticGrid(map);
-const scale = { altitude: map.altitudeScale, geoDistance: map.geoDistance };
+const { grid, scale } = builtMap();
 const patches = grid.patches ?? [];
 const buildings = grid.buildings ?? [];
 
@@ -58,7 +52,8 @@ describe('spatial lookups on the built map', () => {
 
   it('is hit by every landmark solid where checking them all says so', () => {
     const marks = landmarksAndStructures(grid);
-    const hit = createObstacles({ ...grid, buildings: [] }, scale);
+    const store = grid.store!;
+    const hit = createObstacles({ ...grid, store: { ...store, parts: store.parts.map((r) => ({ ...r, buildings: [] })) } }, scale);
     for (const m of marks) {
       // Over and just around each solid's middle.
       for (const s of m.solids) {

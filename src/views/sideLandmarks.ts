@@ -3,9 +3,9 @@ import { LANDMARK_FLAG_COLOR, LANDMARK_POLE_COLOR, type Rgb } from '../config/pa
 import type { ScaleConfig } from '../config/scales';
 import { ROUND_SHADING, type Sun } from '../config/sun';
 import type { Craft } from '../sim/state';
-import { bucketsOf, heightAt, type WorldGrid } from '../sim/world/grid';
+import { bucketsOf, heightAt, partsOf, perPart, type WorldGrid, type WorldPart } from '../sim/world/grid';
 import type { LandmarkSolid, MapLandmark } from '../sim/world/mapFile';
-import { BUCKET_M, landmarkCircle, landmarksAndStructures, solidCorners, solidTopAt } from '../sim/world/obstacles';
+import { airportStructures, BUCKET_M, landmarkCircle, solidCorners, solidTopAt } from '../sim/world/obstacles';
 import { landmarkColor, postPoints } from './landmarkLayer';
 import { heightToY, sliceWindow, verticalMetersPerPixel, type SliceWindow } from './sideCamera';
 import { lineSpan } from './sideBuildings';
@@ -139,18 +139,21 @@ const mix = (a: Rgb, b: Rgb, t: number): Rgb => [a[0] + (b[0] - a[0]) * t, a[1] 
 const rgb = (c: Rgb, k = 1): string => `rgb(${Math.min(255, Math.round(c[0] * k))},${Math.min(255, Math.round(c[1] * k))},${Math.min(255, Math.round(c[2] * k))})`;
 
 export function createSideLandmarks(grid: WorldGrid, scale: ScaleConfig): SideLandmarks {
-  const landmarks = landmarksAndStructures(grid).map((l) => ({ ...l, ground: heightAt(grid, scale, l.x, l.y), circle: landmarkCircle(l), solids: [...l.solids].sort((a, b) => a.top - b.top) }));
-  const metersPerColumn = (w: SliceWindow): number => w.length / Math.max(1, w.samples - 1);
   // `inSlice` lets a circle past each side of the window by its radius, so past a corner by up to this much.
-  const filed = bucketsOf(landmarks, BUCKET_M, ({ circle: c }) => {
-    const reach = c.radius * Math.SQRT2;
-    return { minX: c.x - reach, minY: c.y - reach, maxX: c.x + reach, maxY: c.y + reach };
+  const filed = perPart((part) => {
+    const landmarks = (part.landmarks ?? []).map((l) => ({ ...l, ground: heightAt(grid, scale, l.x, l.y), circle: landmarkCircle(l), solids: [...l.solids].sort((a, b) => a.top - b.top) }));
+    return bucketsOf(landmarks, BUCKET_M, ({ circle: c }) => {
+      const reach = c.radius * Math.SQRT2;
+      return { minX: c.x - reach, minY: c.y - reach, maxX: c.x + reach, maxY: c.y + reach };
+    });
   });
+  const structures: WorldPart = { landmarks: airportStructures(grid) };
+  const metersPerColumn = (w: SliceWindow): number => w.length / Math.max(1, w.samples - 1);
 
   /** The landmarks that can show between `lo` and `hi` to the left of the window's line. */
   const near = (view: Size, w: SliceWindow, lo: number, hi: number) => {
     const width = view.width * metersPerColumn(w);
-    return filed.within(w.origin, w.heading, 0, width, lo, hi).filter((l) => inSlice(l.circle, w, width, lo, hi));
+    return [...partsOf(grid), structures].flatMap((part) => filed(part).within(w.origin, w.heading, 0, width, lo, hi)).filter((l) => inSlice(l.circle, w, width, lo, hi));
   };
 
   /** The faces of one solid between screen rows `yb` and `yt`; `footPx` carries them on down below `yb`. */

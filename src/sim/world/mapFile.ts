@@ -1,4 +1,5 @@
-import { createGrid, type GridPatch, type WorldGrid } from './grid';
+import type { ScaleConfig } from '../../config/scales';
+import { createGrid, type GridPatch, type Region } from './grid';
 import type { Polygon } from './polygon';
 
 /** An airport as the generator placed it: where it is and which ground it leveled. */
@@ -97,72 +98,96 @@ export interface MapLandmark {
   readonly posts?: { readonly x: number; readonly y: number; readonly radius: number; readonly count: number; readonly height: number };
 }
 
-export interface GameMap {
-  readonly grid: WorldGrid;
-  readonly altitudeScale: number;
-  readonly geoDistance: number;
-  /** Real meters of building height per world meter. */
-  readonly buildingHeightScale: number;
-  readonly airports: readonly MapAirport[];
-}
-
-interface LayerMeta {
+/** Where a fine patch lies, world m, and how big it is. */
+export interface PatchInfo {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
   readonly cols: number;
   readonly rows: number;
   readonly cellM: number;
-  readonly originKm: { readonly x: number; readonly y: number };
 }
 
-interface Meta {
-  readonly geoDistance: number;
-  readonly scales: { readonly altitude: number; readonly buildingHeight: number };
-  readonly base: LayerMeta;
-  readonly patches: readonly (LayerMeta & { readonly id: string })[];
+/** The index of a map held by region (S2): what is always in memory. */
+export interface MapIndex {
+  /** The base grid, whose southwest corner is world (0, 0). */
+  readonly cols: number;
+  readonly rows: number;
+  readonly cellM: number;
+  readonly scales: ScaleConfig;
+  /** Real meters of building height per world meter. */
+  readonly buildingHeightScale: number;
   readonly airports: readonly MapAirport[];
-  /** Absent in files built before E5.2. */
-  readonly roads?: readonly MapRoad[];
-  /** x, y, width, depth, angle, height, style each. Absent in files built before E5.3. */
-  readonly buildings?: readonly (readonly [number, number, number, number, number, number, number])[];
-  /** Absent in files built before E6. */
-  readonly landmarks?: readonly MapLandmark[];
+  readonly patches: readonly PatchInfo[];
+  /** [column, row] of every region, row 0 south. */
+  readonly regions: readonly (readonly [number, number])[];
 }
 
-const MAGIC = 'FSMAP2';
-const HEAD_BYTES = 10;
+export const INDEX_FILE = 'index.json';
+export const regionFile = (cx: number, cy: number): string => `r_${cx}_${cy}.bin`;
+export const patchFile = (id: string): string => `p_${id}.bin`;
 
-/**
- * Reads a file written by `tools/build-map.mjs`: magic, JSON length (u32 LE), JSON meta, then for the base and each
- * patch: elevation (int16 LE), terrain (u8), water (u8). The base grid's southwest corner becomes world (0, 0).
- */
-export function parseMap(buffer: ArrayBuffer): GameMap {
+export const INDEX_FORMAT = 'FSMAP3';
+export const REGION_MAGIC = 'FSREG1';
+/** Magic, then the length of the JSON head (u32 LE). */
+export const REGION_HEAD_BYTES = 10;
+/** x, y, width, depth, angle, height, style: float64 LE each. */
+export const BUILDING_FIELDS = 7;
+
+/** What a region file's JSON head holds. */
+export interface RegionHead {
+  readonly cx: number;
+  readonly cy: number;
+  /** The first cell stored, and how many: its own cells and one more all round. */
+  readonly col0: number;
+  readonly row0: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly roads: readonly MapRoad[];
+  readonly landmarks: readonly MapLandmark[];
+  /** How many follow the cells. */
+  readonly buildings: number;
+}
+
+export function parseIndex(json: unknown): MapIndex {
+  const index = json as (MapIndex & { readonly format?: string }) | null;
+  if (index?.format !== INDEX_FORMAT) throw new Error('Not a map index; rebuild with tools/build-map.mjs');
+  return index;
+}
+
+/** Fills the arrays from elevation (int16 LE), terrain (u8) and water (u8) starting at byte `at`. */
+function readCells(buffer: ArrayBuffer, at: number, elevation: Int16Array, terrain: Uint8Array, water: Uint8Array): void {
+  const cells = elevation.length;
+  const view = new DataView(buffer, at, cells * 2);
+  for (let i = 0; i < cells; i++) elevation[i] = view.getInt16(i * 2, true);
+  terrain.set(new Uint8Array(buffer, at + cells * 2, cells));
+  water.set(new Uint8Array(buffer, at + cells * 3, cells));
+}
+
+/** Reads a region file written by `tools/map/split.ts`: magic, head length, JSON head, the cells, then the buildings. */
+export function parseRegion(buffer: ArrayBuffer): Region {
   const bytes = new Uint8Array(buffer);
-  const magic = String.fromCharCode(...bytes.subarray(0, MAGIC.length));
-  if (bytes.length < HEAD_BYTES || magic !== MAGIC) throw new Error('Not a map file (expected FSMAP2)');
-  const view = new DataView(buffer);
-  const metaLength = view.getUint32(MAGIC.length, true);
-  const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(HEAD_BYTES, HEAD_BYTES + metaLength))) as Meta;
-  if (!meta.airports) throw new Error('Map file has no airports; rebuild it with tools/build-map.mjs');
+  if (bytes.length < REGION_HEAD_BYTES || String.fromCharCode(...bytes.subarray(0, REGION_MAGIC.length)) !== REGION_MAGIC) throw new Error('Not a region file (expected FSREG1)');
+  const headLength = new DataView(buffer).getUint32(REGION_MAGIC.length, true);
+  const head = JSON.parse(new TextDecoder().decode(bytes.subarray(REGION_HEAD_BYTES, REGION_HEAD_BYTES + headLength))) as RegionHead;
+  const cells = head.cols * head.rows;
+  const at = REGION_HEAD_BYTES + headLength;
+  if (at + cells * 4 + head.buildings * BUILDING_FIELDS * 8 !== bytes.length) throw new Error('Region file is cut short');
+  const tile = { col0: head.col0, row0: head.row0, cols: head.cols, rows: head.rows, elevation: new Int16Array(cells), terrain: new Uint8Array(cells), water: new Uint8Array(cells) };
+  readCells(buffer, at, tile.elevation, tile.terrain, tile.water);
+  const view = new DataView(buffer, at + cells * 4);
+  const buildings = Array.from({ length: head.buildings }, (_, i): MapBuilding => {
+    const f = (k: number): number => view.getFloat64((i * BUILDING_FIELDS + k) * 8, true);
+    return { x: f(0), y: f(1), width: f(2), depth: f(3), angle: f(4), height: f(5), style: f(6) };
+  });
+  return { id: `${head.cx},${head.cy}`, cx: head.cx, cy: head.cy, tile, buildings, roads: head.roads, landmarks: head.landmarks };
+}
 
-  let at = HEAD_BYTES + metaLength;
-  const layer = (m: LayerMeta): WorldGrid => {
-    const cells = m.cols * m.rows;
-    if (at + cells * 4 > bytes.length) throw new Error('Map file is cut short');
-    const grid = createGrid(m.cols, m.rows, m.cellM);
-    for (let i = 0; i < cells; i++) grid.elevation[i] = view.getInt16(at + i * 2, true);
-    grid.terrain.set(bytes.subarray(at + cells * 2, at + cells * 3));
-    grid.water.set(bytes.subarray(at + cells * 3, at + cells * 4));
-    at += cells * 4;
-    return grid;
-  };
-
-  const base = layer(meta.base);
-  const patches: GridPatch[] = meta.patches.map((p) => ({
-    id: p.id,
-    // Patches are snapped to base cell edges; rounding removes the float noise of km differences.
-    x: Math.round((p.originKm.x - meta.base.originKm.x) * 1000),
-    y: Math.round((p.originKm.y - meta.base.originKm.y) * 1000),
-    grid: layer(p),
-  }));
-  const buildings = (meta.buildings ?? []).map(([x, y, width, depth, angle, height, style]) => ({ x, y, width, depth, angle, height, style }));
-  return { grid: { ...base, patches, roads: meta.roads ?? [], buildings, landmarks: meta.landmarks ?? [] }, altitudeScale: meta.scales.altitude, geoDistance: meta.geoDistance, buildingHeightScale: meta.scales.buildingHeight, airports: meta.airports };
+/** Reads a patch file: its cells and nothing else, sized as the index says. */
+export function parsePatch(buffer: ArrayBuffer, info: PatchInfo): GridPatch {
+  const cells = info.cols * info.rows;
+  if (buffer.byteLength !== cells * 4) throw new Error(`Patch file ${info.id} is not ${cells * 4} bytes`);
+  const grid = createGrid(info.cols, info.rows, info.cellM);
+  readCells(buffer, 0, grid.elevation, grid.terrain, grid.water);
+  return { id: info.id, x: info.x, y: info.y, grid };
 }

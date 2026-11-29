@@ -11,6 +11,7 @@ import {
 import type { Sun } from '../config/sun';
 import type { MapRoad } from '../sim/world/mapFile';
 import type { MapFrame } from './airportLayer';
+import { perPart, type WorldPart } from '../sim/world/grid';
 import { shadowAlong } from './sunLight';
 
 type Kind = MapRoad['kind'];
@@ -140,20 +141,23 @@ export interface RoadLayer {
   draw(ctx: CanvasRenderingContext2D, f: MapFrame, sun: Sun): void;
 }
 
-export function createRoadLayer(roads: readonly MapRoad[]): RoadLayer {
-  const tiles = tileRoads(roads, ROAD_TILE_M);
+export function createRoadLayer(parts: () => readonly WorldPart[]): RoadLayer {
+  const tilesOf = perPart((part) => tileRoads(part.roads ?? [], ROAD_TILE_M));
   // One path per class, over land and over water, in world meters, for the tiles in view; rebuilt when those change.
   const paths = new Map<string, Path2D>();
   let shownRange = '';
+  let shownParts: readonly WorldPart[] | null = null;
 
   function show(r: TileRange): void {
     const key = `${r.i0},${r.i1},${r.j0},${r.j1}`;
-    if (key === shownRange) return;
+    const loaded = parts();
+    if (key === shownRange && loaded === shownParts) return;
     shownRange = key;
+    shownParts = loaded;
     paths.clear();
     for (let i = r.i0; i <= r.i1; i++) {
       for (let j = r.j0; j <= r.j1; j++) {
-        for (const road of tiles.get(`${i},${j}`) ?? []) {
+        for (const road of loaded.flatMap((part) => tilesOf(part).get(`${i},${j}`) ?? [])) {
           const p = path(road.kind, road.bridge);
           p.moveTo(road.points[0] as number, road.points[1] as number);
           for (let k = 2; k < road.points.length; k += 2) p.lineTo(road.points[k] as number, road.points[k + 1] as number);
@@ -202,7 +206,6 @@ export function createRoadLayer(roads: readonly MapRoad[]): RoadLayer {
 
   return {
     draw(ctx, f, sun) {
-      if (roads.length === 0) return;
       ctx.save();
       ctx.translate(f.ox, f.oy + f.mapHeight / f.mpp);
       ctx.scale(1 / f.mpp, -1 / f.mpp);

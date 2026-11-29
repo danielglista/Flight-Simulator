@@ -235,6 +235,3 @@ export function generateBuildings(input: BuildingInput): BuildingResult {
   }
   return { buildings: out };
 }
-
-/** The file form: x, y, width, depth, angle, height, style for each building. */
-export const packBuildings = (buildings: readonly MapBuilding[]): number[][] => buildings.map((b) => [b.x, b.y, b.width, b.depth, b.angle, b.height, b.style]);

@@ -40,6 +40,8 @@ export interface DebugOptions {
   groundKind(x: number, y: number): string;
   /** Called after a display setting changes, so a paused panel can redraw. */
   readonly onDisplayChange?: () => void;
+  /** Streaming (S2): the small-ring setting and what is held now; absent for a map that is all in memory. */
+  readonly map?: { readonly stream: { small: boolean }; status(): string };
   /** Starts the buttons restart from. */
   readonly starts: readonly { readonly label: string; readonly spec: StartSpec }[];
 }
@@ -139,6 +141,16 @@ export function createDebugPanel(o: DebugOptions): DebugPanel | null {
   holdLine.append(el('span', 'debug-name', 'Hold sun'), holdBox);
   const sunText = el('pre', 'debug-text');
 
+  const ringLine = el('label', 'debug-slider');
+  const ringBox = el('input');
+  ringBox.type = 'checkbox';
+  ringBox.addEventListener('change', () => {
+    if (o.map) o.map.stream.small = ringBox.checked;
+    ringBox.blur();
+  });
+  ringLine.append(el('span', 'debug-name', 'Small map ring'), ringBox);
+  const mapText = el('pre', 'debug-text');
+
   const startsBox = el('div');
   for (const { label, spec } of o.starts) {
     const b = el('button', undefined, label);
@@ -165,7 +177,7 @@ export function createDebugPanel(o: DebugOptions): DebugPanel | null {
     g.append(el('h3', undefined, title), ...kids);
     return g;
   };
-  root.append(group('SUN', sunLine, holdLine, sunText), tuningBox, group('SIDE VIEW', fgLine), group('INSTRUMENTS', vsLine), group('START', startsBox), group('FLIGHT', flight), group('SCALES', scalesText), group('FRAME TIMING (ms)', timingText, clear));
+  root.append(group('SUN', sunLine, holdLine, sunText), tuningBox, group('SIDE VIEW', fgLine), group('INSTRUMENTS', vsLine), group('START', startsBox), ...(o.map ? [group('MAP', ringLine, mapText)] : []), group('FLIGHT', flight), group('SCALES', scalesText), group('FRAME TIMING (ms)', timingText, clear));
 
   function refresh(): void {
     if (root!.hidden) return;
@@ -216,6 +228,7 @@ export function createDebugPanel(o: DebugOptions): DebugPanel | null {
       lines.push(`impact    ${s.crash.speed.toFixed(1)} m/s at ${(s.crash.pathAngle * DEG).toFixed(1)} deg, ${s.crash.cause}, sink ${s.crash.sink.toFixed(1)} m/s`);
     }
     flight.textContent = lines.join('\n');
+    if (o.map) mapText.textContent = o.map.status();
     scalesText.textContent = `altitude  ${scales.altitude} real m per world m\ndistance  ${scales.geoDistance} real m per world m`;
     timingText.textContent = [
       `samples   ${timing.interval.summary().n} / ${FRAME_SAMPLES}`,
