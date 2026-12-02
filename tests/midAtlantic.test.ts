@@ -11,7 +11,7 @@ import { buildAirport, OFF_AIRPORT, runwayFrame, type Runway } from '../src/sim/
 import { airportAt, groundAt, heightAt, runwayAt, surfaceAt, waterLevelAt, worldHeight, worldWidth } from '../src/sim/world/grid';
 import { groundKindAt } from '../src/sim/world/groundKind';
 import { createObstacles } from '../src/sim/world/obstacles';
-import { midAtlanticDef } from '../src/sim/world/midAtlantic';
+import { MID_ATLANTIC_LAYOUTS, midAtlanticDef } from '../src/sim/world/midAtlantic';
 import { withAirports } from '../src/sim/world/placeAirports';
 import { builtMap, index as map } from './builtMap';
 import { pickStart, startList } from '../src/sim/world/startList';
@@ -416,7 +416,7 @@ describe('taxiways, aprons and gates (E7.8)', () => {
   });
 
   it('paves nothing off the airport ground the map made', () => {
-    for (const a of map.airports) {
+    for (const a of map.airports.filter((x) => MID_ATLANTIC_LAYOUTS[x.id])) {
       const def = midAtlanticDef(a, map.buildingHeightScale);
       const built = buildAirport(def);
       const bare = buildAirport({ ...def, taxiways: [], paving: [] });

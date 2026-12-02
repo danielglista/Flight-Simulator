@@ -6,7 +6,7 @@ A map of what the game does now and which file owns it. Detailed numbers live in
 
 ## Status
 
-- **Built:** phases A to D (flight model, ground roll, landing, flaps and gear, the instrument panel, autopilot), E1 to E3 (Mid-Atlantic map, DCA and PHL), E5 (cities), E6 (landmarks), E6B.1 to E6B.4 (two towns, Salisbury airport SBY), E7 (polygon airports, PHL's two runways, taxiways, gates, airport buildings), E8 (sun and shadows), S1 (spatial lookups), S2 (chunked world loading).
+- **Built:** phases A to D (flight model, ground roll, landing, flaps and gear, the instrument panel, autopilot), E1 to E3 (Mid-Atlantic map, DCA and PHL), E5 (cities), E6 (landmarks), E6B.1 to E6B.4 (two towns, Salisbury airport SBY), E7 (polygon airports, PHL's two runways, taxiways, gates, airport buildings), E8 (sun and shadows), S1 (spatial lookups), S2 (chunked world loading), F1 (Northeast map: New York, Boston, Baltimore; ground only, not flyable).
 - **Next:** your look at E6B by hand, then E4 (scale tuning by flying) and the E7 taxi check (`E7_PLAN.md` §11.11).
 - **Open decision:** V/S scale, `world` or `altimeter` (`VS_MODE` in `config/display.ts`; then delete the other mode and its debug checkbox).
 - **Checks owed by hand:** almost nothing has been flown by a person. Scripted tests fly takeoffs, landings, a circuit and DCA to PHL. Owed: takeoff and landing feel, flaps and gear, the panel at 1280 x 720, taxiing E7, flying past the E6B towns.
@@ -54,7 +54,7 @@ Keys are physical (`event.code`); text fields never steer. Input bindings: `inpu
 
 - `app/loop.ts`: fixed 60 Hz loop that owns `SimState`; views get an interpolated snapshot. `main.ts` owns view state (bugs, zoom, runway selection, takeoff mode).
 - `views/topView.ts`: terrain, airports (`airportLayer.ts`), cities (`cityLayer.ts`), roads (`roadLayer.ts`), landmarks, plane, shadow, compass ring and turn line, approach center line, route readout (`route.ts`).
-- `views/sideView.ts`: terrain slice along the heading, buildings and landmarks (`sideBuildings.ts`, `sideLandmarks.ts`), plane, altitude bug and tape, glide path (`approach.ts`).
+- `views/sideView.ts`: terrain slice along the heading (backdrop: silhouette layers, or under a debug switch a cell-by-cell sweep in map colors, `SIDE_SWEEP`), buildings and landmarks (`sideBuildings.ts`, `sideLandmarks.ts`), plane, altitude bug and tape, glide path (`approach.ts`).
 - Zoom: each view switches zoom by phase (ground, approach, air) or height band (`views/zoomGate.ts`).
 - `views/instruments.ts` and `views/gauges/`: power (N1), airspeed with V-speed marks, horizon, flaps and gear, altimeter, V/S, HSI (`hsi.ts`, `hsiData.ts`), lamps, sun clock. Takeoff call-outs: `views/takeoffStrip.ts`.
 - Headings on screen are magnetic (`views/magnetic.ts`); the sim and map are true.
@@ -64,10 +64,11 @@ Keys are physical (`event.code`); text fields never steer. Input bindings: `inpu
 
 - Built offline: `node tools/build-map.mjs` reads `data/map/*.json` and writes `public/maps/mid-atlantic/`: an index and one file per region and patch (`tools/map/split.ts`, read by `sim/world/mapFile.ts`). **Rebuild after changing map data.** Validation in `tools/map/validate.ts`; the build and the tests check that airports sit dry and level.
 - The game loads a ring of regions round the plane and drops far ones (`app/stream.ts`, sizes in `config/map.ts`); the debug panel can shrink the ring. Free look past it shows flat sea.
+- Warp (`tools/map/warp.ts`, `place.ts`): city rings add where they overlap; New York has its own scale and ring, Boston an oval power curve, two bands of land shift everything past Philadelphia (`scales.json` `slabs`), and Manhattan is a stamp (`places.json` `stamps`). Baltimore is a small city drawn in `districts.json` under DC. Round New York and Boston the build moves highways off the drawn water, keeps short wet crossings as bridges and cuts long ones and tunnels (`tools/build-map.mjs`).
 - Scales (`config/scales.ts`): distance 1:25, height 1:5, airports 1:2, buildings plan 1:2.5 and height 1:3.
 - Cities: districts and housing density (`data/map/districts.json`, `tools/map/districts.ts`), generated buildings (`tools/map/buildings.ts`), highways (real data, redrawn by hand round Philadelphia: `data/map/roads.json`, `tools/map/roads.ts`), landmarks (`data/map/landmarks.json`).
 - Towns: Salisbury and Frederick (`data/map/towns.json`), built from kit pieces (`data/map/kit.json`) plus houses (`tools/map/towns.ts`).
-- Airports: DCA (01/19), PHL (09R/27L, 09L/27R), SBY (05/23). Ground polygons in `data/map/places.json`; taxiways, gates and buildings in `sim/world/midAtlantic.ts` and `midAtlanticBuildings.ts`. Markings only: nothing checks hold-short or gates.
+- Airports: DCA (01/19), PHL (09R/27L, 09L/27R), SBY (05/23). JFK and Logan have ground only and no layout, so the game leaves them out (`midAtlanticAirports`). Ground polygons in `data/map/places.json`; taxiways, gates and buildings in `sim/world/midAtlantic.ts` and `midAtlanticBuildings.ts`. Markings only: nothing checks hold-short or gates.
 
 ## Not built yet
 

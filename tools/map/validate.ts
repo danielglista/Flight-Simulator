@@ -1,5 +1,5 @@
 import { DEFAULT_GRID, DENSITIES, DISTRICT_TYPES, type BuildingStyle, type Density, type District, type DistrictsFile, type DistrictType, type GridSettings, type HousingLevel, type RoadsFile } from './types';
-import type { Airport, AuthoredRiver, City, LonLatPoint, MapBox, MapScales, PlacesFile, ScalesFile, WaterFile, WaterRegion } from './types';
+import type { Airport, AuthoredRiver, City, LonLatPoint, MapBox, MapScales, PlaceStamp, PlacesFile, ScalesFile, SlabDef, WaterFile, WaterRegion } from './types';
 import type { LandmarkDecorSpec, LandmarkSolidSpec, LandmarkSpec, LandmarksFile } from './types';
 import { TOWN_SIZES, TOWN_TYPES, type KitFile, type KitPiece, type KitSpot, type Town, type TownSize, type TownType } from './types';
 import type { WarpShape } from './warp';
@@ -76,7 +76,28 @@ export function validateScales(data: unknown): ScalesFile {
   if (grid.patchCellM > grid.baseCellM) throw new MapDataError('scales.grid: patchCellM must not be larger than baseCellM');
   const ratio = grid.baseCellM / grid.patchCellM;
   if (Math.abs(ratio - Math.round(ratio)) > 1e-9) throw new MapDataError(`scales.grid: baseCellM (${grid.baseCellM}) must be a whole multiple of patchCellM (${grid.patchCellM})`);
-  return { scales, grid, box, warp };
+  const slabs: SlabDef[] = [];
+  if (root['slabs'] !== undefined) {
+    if (!Array.isArray(root['slabs'])) throw new MapDataError('scales.slabs: expected a list');
+    root['slabs'].forEach((raw: unknown, i: number) => {
+      const q = `scales.slabs[${i}]`;
+      const o = obj(raw, q);
+      const pt = (k: string): [number, number] => {
+        const v = o[k];
+        if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== 'number' || typeof v[1] !== 'number') throw new MapDataError(`${q}.${k}: expected [lat, lon]`);
+        return [v[0], v[1]];
+      };
+      slabs.push({ from: pt('from'), to: pt('to'), u0: num(o, 'u0', q, { min: 0 }), u1: num(o, 'u1', q, { positive: true }), T: num(o, 'T', q, {}) });
+    });
+  }
+  return { scales, grid, box, warp: slabs.length ? { ...warp, slabs } : warp };
+}
+
+function powerOf(raw: unknown, p: string): NonNullable<NonNullable<City['warp']>['power']> {
+  const o = obj(raw, p);
+  if (o['oval'] === undefined) return {};
+  const v = obj(o['oval'], `${p}.oval`);
+  return { oval: { a: num(v, 'a', `${p}.oval`, { positive: true }), b: num(v, 'b', `${p}.oval`, { positive: true }), deg: num(v, 'deg', `${p}.oval`, {}) } };
 }
 
 export function validatePlaces(data: unknown): PlacesFile {
@@ -110,7 +131,16 @@ export function validatePlaces(data: unknown): PlacesFile {
       const w = obj(o['warp'], q);
       full = {
         ...full,
-        warp: { lat: num(w, 'lat', q, { min: -90, max: 90 }), lon: num(w, 'lon', q, { min: -180, max: 180 }), coreKm: num(w, 'coreKm', q, { positive: true }), rampKm: num(w, 'rampKm', q, { positive: true }) },
+        warp: {
+          lat: num(w, 'lat', q, { min: -90, max: 90 }),
+          lon: num(w, 'lon', q, { min: -180, max: 180 }),
+          coreKm: num(w, 'coreKm', q, { positive: true }),
+          rampKm: num(w, 'rampKm', q, { positive: true }),
+          ...(w['scale'] === undefined ? {} : { scale: num(w, 'scale', q, { positive: true }) }),
+          ...(w['plateauEndKm'] === undefined ? {} : { plateauEndKm: num(w, 'plateauEndKm', q, { positive: true }) }),
+          ...(w['ringKm'] === undefined ? {} : { ringKm: num(w, 'ringKm', q, { positive: true }) }),
+          ...(w['power'] === undefined ? {} : { power: powerOf(w['power'], `${q}.power`) }),
+        },
       };
     }
     cities.push(full);
@@ -151,7 +181,28 @@ export function validatePlaces(data: unknown): PlacesFile {
     }
     airports.push({ ...base, ground, ...extra });
   });
-  return { cities, airports };
+  const stamps: PlaceStamp[] = [];
+  if (root['stamps'] !== undefined) {
+    if (!Array.isArray(root['stamps'])) throw new MapDataError('places.stamps: expected a list');
+    root['stamps'].forEach((raw: unknown, i: number) => {
+      const q = `places.stamps[${i}]`;
+      const o = obj(raw, q);
+      const ring = o['outline'];
+      if (!Array.isArray(ring) || ring.length < 3) throw new MapDataError(`${q}.outline: expected at least 3 [lon, lat] points`);
+      stamps.push({
+        id: str(o, 'id', q),
+        lat: num(o, 'lat', q, { min: -90, max: 90 }),
+        lon: num(o, 'lon', q, { min: -180, max: 180 }),
+        scale: num(o, 'scale', q, { positive: true }),
+        fadeKm: num(o, 'fadeKm', q, { positive: true }),
+        outline: ring.map((v: unknown) => {
+          if (!Array.isArray(v) || typeof v[0] !== 'number' || typeof v[1] !== 'number') throw new MapDataError(`${q}.outline: expected [lon, lat] points`);
+          return [v[0], v[1]] as const;
+        }),
+      });
+    });
+  }
+  return { cities, airports, ...(stamps.length ? { stamps } : {}) };
 }
 
 function groundPolygons(v: unknown, path: string, airport: string): LonLatPoint[][] {

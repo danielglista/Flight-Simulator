@@ -20,12 +20,12 @@ const { placeAll, groundLocalKm } = await load('tools/map/place.ts');
 const { buildWithPatches } = await load('tools/map/patches.ts');
 const { runGuardrails } = await load('tools/map/guard.ts');
 const { readDbfField, readPolylines } = await load('tools/map/shapefile.ts');
-const { buildRoads, roadClass, roadLength } = await load('tools/map/roads.ts');
+const { buildRoads, roadClass, roadLength, joinLines, splitAtWater } = await load('tools/map/roads.ts');
 const { cellAt } = await load('tools/map/skeleton.ts');
 const { Terrain } = await load('src/sim/world/terrain.ts');
 const { growConvex } = await load('src/sim/world/polygon.ts');
 const { generateBuildings, createRoadDistance, inRing } = await load('tools/map/buildings.ts');
-const { project } = await load('tools/map/project.ts');
+const { project, unproject } = await load('tools/map/project.ts');
 const { buildLandmarks, landmarkClear } = await load('tools/map/landmarks.ts');
 const { districtCode } = await load('tools/map/districts.ts');
 const { townArea, townRing, townCenter, placeKit, kitLandmarks, kitClear } = await load('tools/map/towns.ts');
@@ -147,7 +147,69 @@ const wet = (x, y) => {
   }
   return false;
 };
-const roads = buildRoads({ lines: roadLines, config: roadsConfig, toWorld: (x, y) => placement.field.toWorld(x, y), originKm: sk.originKm, width: sk.grid.cols * sk.grid.cellSize, height: sk.grid.rows * sk.grid.cellSize, wet, avoid: placement.airports.map((a) =>
+// Round New York and Boston the public coastline is rough, and a road that runs along a shore can sit in the drawn water. Move each wet
+// point of a road that is not a named bridge to dry land nearby; a crossing that stays wet and is short is a bridge, a long
+// one (or a tunnel) is cut. Tunnels run underwater and are left out.
+const NY_REGION = { w: -74.6, e: -73.5, s: 40.4, n: 41.15 };
+const SNAP_R_M = 600;
+const DROP_M = 400;
+const BRIDGE_NAME = /Brg|Bridge|Xing|Skwy|Viaduct|Tunl|Tunnel \(/;
+const isTunnel = (n) => /Tunl|Tunnel \(/.test(n);
+const TUNNEL_ROADS = /^(I- 495|State Rte 495|I- 78|I- 478|I- 278)$/;
+const TUNNEL_MOUTHS = [[-74.012, 40.762], [-74.026, 40.727], [-73.968, 40.747], [-74.011, 40.693]]; // lon, lat
+const BOS_REGION = { w: -71.3, e: -70.9, s: 42.2, n: 42.5 };
+const inRegion = (p) => [NY_REGION, BOS_REGION].some((r) => p[0] > r.w && p[0] < r.e && p[1] > r.s && p[1] < r.n);
+const nyLocal = (lon, lat) => { const r = project(lat, lon), w = placement.field.toWorld(r.x, r.y); return [(w.x - sk.originKm.x) * 1000, (w.y - sk.originKm.y) * 1000]; };
+const nyLonLat = (x, y) => { const r = placement.field.toReal(sk.originKm.x + x / 1000, sk.originKm.y + y / 1000), g = unproject(r.x, r.y); return [g.lon, g.lat]; };
+const dry = (x, y) => !wet(x, y) && [[30, 0], [-30, 0], [0, 30], [0, -30]].every(([dx, dy]) => !wet(x + dx, y + dy));
+const snapTo = (x, y, from) => {
+  if (dry(x, y)) return [x, y];
+  for (let r = 20; r <= SNAP_R_M; r += 20) {
+    let best = null, bd = Infinity;
+    for (let k = 0; k < 24; k++) {
+      const a = (k * Math.PI) / 12, px = x + r * Math.cos(a), py = y + r * Math.sin(a);
+      if (!dry(px, py)) continue;
+      const d = from ? Math.hypot(px - from[0], py - from[1]) : 0;
+      if (d < bd) { bd = d; best = [px, py]; }
+    }
+    if (best) return best;
+  }
+  return null;
+};
+let droppedCrossings = 0;
+const fitted = joinLines(roadLines.filter((l) => !isTunnel(l.name))).flatMap((l) => {
+  if (BRIDGE_NAME.test(l.name) || !l.line.some(inRegion)) return [l];
+  const world = []; // world m, a point at least every 50 m
+  for (let i = 0; i < l.line.length; i++) {
+    const b = nyLocal(l.line[i][0], l.line[i][1]);
+    if (i === 0) { world.push(b); continue; }
+    const a = world[world.length - 1], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 50));
+    for (let k = 1; k <= n; k++) world.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]);
+  }
+  const chains = [];
+  let chain = [], from = null;
+  for (const w of world) {
+    const q = snapTo(w[0], w[1], from);
+    if (!q) { if (chain.length > 1) chains.push(chain); chain = []; continue; }
+    from = q; chain.push(q);
+  }
+  if (chain.length > 1) chains.push(chain);
+  const lines = [];
+  for (const c of chains) {
+    let cur = [];
+    for (const part of splitAtWater(c, wet, 5)) {
+      const len = part.points.reduce((t, p, k) => (k ? t + Math.hypot(p[0] - part.points[k - 1][0], p[1] - part.points[k - 1][1]) : 0), 0);
+      const at0 = part.bridge ? nyLonLat(...part.points[0]) : null;
+      const tunnel = at0 && TUNNEL_ROADS.test(l.name) && TUNNEL_MOUTHS.some(([lo, la]) => Math.hypot((at0[0] - lo) * 0.76, at0[1] - la) < 0.02);
+      if (part.bridge && (len > DROP_M || tunnel)) { if (cur.length > 1) lines.push(cur); cur = []; droppedCrossings++; continue; }
+      cur.push(...(cur.length ? part.points.slice(1) : part.points));
+    }
+    if (cur.length > 1) lines.push(cur);
+  }
+  return lines.map((line) => ({ name: l.name, line: line.map(([x, y]) => nyLonLat(x, y)) }));
+});
+console.log(`roads fitted to the coast: ${droppedCrossings} long crossings cut`);
+const roads = buildRoads({ lines: fitted, config: roadsConfig, toWorld: (x, y) => placement.field.toWorld(x, y), originKm: sk.originKm, width: sk.grid.cols * sk.grid.cellSize, height: sk.grid.rows * sk.grid.cellSize, wet, avoid: placement.airports.map((a) =>
   growConvex(a.outline.map((v) => ({ x: (v.x - sk.originKm.x) * 1000, y: (v.y - sk.originKm.y) * 1000 })), 20), // clear of the outline, world m
 ) });
 const bridges = roads.filter((r) => r.bridge);
@@ -289,6 +351,9 @@ for (const [name, skel] of [['base', sk], ['patch', dcaPatch.skeleton]]) {
   const pcenter = { x: (pc.x + phl.x) / 2, y: (pc.y + phl.y) / 2 };
   const phlCrop = renderLayered([...built.patches.map((p) => p.skeleton), sk], placement, scales.altitude, pcenter, 3, 150, roads, sk.originKm, buildings);
   writeFileSync(join(outDir, `crop-phl-${tag}.png`), encodePng(phlCrop.width, phlCrop.height, phlCrop.data));
+  const nyc = placement.cities.find((c) => c.city.id === 'ny').world;
+  const nyWide = renderLayered([...built.patches.map((p) => p.skeleton), sk], placement, scales.altitude, { x: nyc.x - 2.2, y: nyc.y - 2.2 }, 4.5, 100, roads, sk.originKm, buildings);
+  writeFileSync(join(outDir, `crop-ny-${tag}.png`), encodePng(nyWide.width, nyWide.height, nyWide.data));
   const phlWide = renderLayered([...built.patches.map((p) => p.skeleton), sk], placement, scales.altitude, { x: pcenter.x - 1.5, y: pcenter.y - 2 }, 4.5, 100, roads, sk.originKm, buildings);
   writeFileSync(join(outDir, `crop-phl-wide-${tag}.png`), encodePng(phlWide.width, phlWide.height, phlWide.data));
   writeFileSync(join(outDir, `crop-dc-${tag}.png`), encodePng(layered.width, layered.height, layered.data));

@@ -265,7 +265,8 @@ export function midAtlanticDef(placed: MapAirport, buildingHeightScale: number):
 /**
  * The airports where the map placed them. Whether each fits the ground there is checked by the map build and the tests
  * (`withAirports`), not here: the game never has the whole map to look at.
+ * An airport with no layout (JFK and Logan: ground reserved on the map, not yet flyable) is left out.
  */
 export function midAtlanticAirports(map: { readonly airports: readonly MapAirport[]; readonly buildingHeightScale: number }): Airport[] {
-  return map.airports.map((a) => buildAirport(midAtlanticDef(a, map.buildingHeightScale)));
+  return map.airports.filter((a) => MID_ATLANTIC_LAYOUTS[a.id]).map((a) => buildAirport(midAtlanticDef(a, map.buildingHeightScale)));
 }

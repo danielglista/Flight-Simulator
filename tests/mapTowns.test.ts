@@ -16,7 +16,7 @@ import { MapDataError, validateDistricts, validateKit, validateTowns } from '../
 const towns = validateTowns(townsJson);
 const kit = validateKit(kitJson);
 const SCALE = landmarksJson.footprintScale;
-const { types } = validateDistricts(districtsJson, ['dc', 'phl-city']);
+const { types } = validateDistricts(districtsJson, ['dc', 'phl-city', 'ny', 'boston']);
 const identity = { toWorld: (x: number, y: number) => ({ x, y }) };
 
 describe('town data', () => {

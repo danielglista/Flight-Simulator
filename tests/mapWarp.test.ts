@@ -79,7 +79,36 @@ describe('multi-city warp', () => {
     const p = w.toWorld(30, 40);
     expect(p.x / p.y).toBeCloseTo(30 / 40, 9);
   });
-  it('names the cities when rings overlap', () => {
-    expect(() => makeWarp(25, 4, [{ id: 'dc', x: 0, y: 0 }, { id: 'bal', x: 60, y: 0 }])).toThrow(/dc and bal/);
+  it('adds overlapping rings and still round trips', () => {
+    const o = makeWarp(25, 4, [{ id: 'dc', x: 0, y: 0 }, { id: 'bal', x: 60, y: 0 }]);
+    for (let x = -80; x <= 140; x += 9.1) {
+      for (let y = -80; y <= 80; y += 7.7) {
+        const q = o.toWorld(x, y);
+        const back = o.toReal(q.x, q.y);
+        expect(Math.hypot(back.x - x, back.y - y) * 1000).toBeLessThan(1);
+      }
+    }
+  });
+});
+
+describe('oval power curve and bands', () => {
+  const slab = { ox: 0, oy: 0, dx: 1, dy: 0, u0: 10, u1: 60, T: 1.5 };
+  const w = makeWarp(25, 4, [{ id: 'bos', x: 0, y: 0, power: { oval: { a: 1.3, b: 0.77, deg: 200 } } }], DEFAULT_SHAPE, [slab]);
+
+  it('is 1:4 in the core and plain beyond the ring, apart from the band', () => {
+    const p = w.toWorld(2, 1);
+    expect(Math.hypot(p.x, p.y)).toBeCloseTo(Math.hypot(2, 1) / 4, 9);
+    const far = w.toWorld(300, 40);
+    expect(far.x).toBeCloseTo(300 / 25 + 1.5, 9);
+    expect(far.y).toBeCloseTo(40 / 25, 9);
+  });
+  it('round trips', () => {
+    for (let x = -90; x <= 120; x += 8.3) {
+      for (let y = -90; y <= 90; y += 6.9) {
+        const q = w.toWorld(x, y);
+        const back = w.toReal(q.x, q.y);
+        expect(Math.hypot(back.x - x, back.y - y) * 1000).toBeLessThan(1);
+      }
+    }
   });
 });

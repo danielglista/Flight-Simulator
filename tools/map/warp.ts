@@ -104,6 +104,25 @@ export interface WarpCity {
   readonly y: number;
   /** This city's own radii; the default shape otherwise. */
   readonly shape?: WarpShape;
+  /** Real m per world m inside this city's core; the shared cityCore otherwise. */
+  readonly core?: number;
+  /**
+   * A power curve instead of the three-part profile: 1:core out to coreKm, then a power law that meets the
+   * plain scale at ringKm. Oval stretches the rings: long axis `a` along `deg` (counterclockwise from east), short axis `b`.
+   */
+  readonly power?: { readonly oval?: { readonly a: number; readonly b: number; readonly deg: number } };
+}
+
+/** Land added (+) or removed (-) in a band across the map: world km `T`, real km `u0` to `u1` along a line from (ox, oy). */
+export interface Slab {
+  readonly ox: number;
+  readonly oy: number;
+  /** Unit direction. */
+  readonly dx: number;
+  readonly dy: number;
+  readonly u0: number;
+  readonly u1: number;
+  readonly T: number;
 }
 
 export interface Warp {
@@ -115,59 +134,151 @@ export interface Warp {
   readonly toReal: (x: number, y: number) => PointKm;
 }
 
-/** Warp all cities at once. Fails if two rings overlap. */
+/** Even slope across a band with short ramps at each end, so the squeeze is spread, not peaked. */
+function ease(t: number): number {
+  const r = 0.15;
+  const c = 1 / (1 - r);
+  return t < r ? (c * t * t) / (2 * r) : t < 1 - r ? c * (t - r / 2) : 1 - (c * (1 - t) * (1 - t)) / (2 * r);
+}
+
+interface Ring {
+  readonly c: WarpCity;
+  readonly ringKm: number;
+  /** Real km to world km along a radius, and back. */
+  readonly f: (r: number) => number;
+  readonly inverse: (w: number) => number;
+  /** The oval frame: real offset d = A u, with u the offset in units of the ring. */
+  readonly a: number;
+  readonly b: number;
+  readonly cos: number;
+  readonly sin: number;
+}
+
+/** Warp all cities at once. Rings may overlap: each city's push away from the plain scale is added. */
 export function makeWarp(
   geoDistance: number,
   cityCore: number,
   cities: readonly WarpCity[],
   shape: WarpShape = DEFAULT_SHAPE,
+  slabs: readonly Slab[] = [],
 ): Warp {
   const profile = makeProfile(geoDistance, cityCore, shape);
-  const profiles = cities.map((c) => (c.shape ? makeProfile(geoDistance, cityCore, c.shape) : profile));
-  const R = shape.ringKm;
-  if (cities.some((c) => c.shape && c.shape.ringKm !== R)) throw new WarpError('every city must use the same ring radius');
-  for (let i = 0; i < cities.length; i++) {
-    for (let j = i + 1; j < cities.length; j++) {
-      const a = cities[i] as WarpCity;
-      const b = cities[j] as WarpCity;
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (d < 2 * R) {
-        throw new WarpError(
-          `rings of ${a.id} and ${b.id} overlap: ${d.toFixed(1)} km apart, need at least ${2 * R} km`,
-        );
-      }
-    }
-  }
   const sg = 1 / geoDistance;
-
-  const toWorld = (x: number, y: number): PointKm => {
-    for (let k = 0; k < cities.length; k++) {
-      const c = cities[k] as WarpCity;
-      const dx = x - c.x;
-      const dy = y - c.y;
-      const r = Math.hypot(dx, dy);
-      if (r < R) {
-        if (r === 0) return { x: c.x * sg, y: c.y * sg };
-        const w = (profiles[k] as CityProfile).f(r);
-        return { x: c.x * sg + (dx / r) * w, y: c.y * sg + (dy / r) * w };
-      }
+  const rings: Ring[] = cities.map((c) => {
+    const sh = c.shape ?? shape;
+    const core = c.core ?? cityCore;
+    const oval = c.power?.oval;
+    const th = ((oval?.deg ?? 0) * Math.PI) / 180;
+    const a = oval?.a ?? 1;
+    const b = oval?.b ?? 1;
+    if (c.power) {
+      const A = sh.coreKm;
+      const R = sh.ringKm;
+      const k = Math.log((R * sg) / (A / core)) / Math.log(R / A);
+      const f = (r: number): number => (r <= A ? r / core : r >= R ? r * sg : (A / core) * (r / A) ** k);
+      const inverse = (w: number): number => (w <= A / core ? w * core : w >= R * sg ? w / sg : A * (w / (A / core)) ** (1 / k));
+      return { c, ringKm: R, f, inverse, a, b, cos: Math.cos(th), sin: Math.sin(th) };
     }
-    return { x: x * sg, y: y * sg };
+    const p = c.shape || c.core ? makeProfile(geoDistance, core, sh) : profile;
+    return { c, ringKm: sh.ringKm, f: p.f, inverse: p.inverse, a, b, cos: Math.cos(th), sin: Math.sin(th) };
+  });
+
+  /** A point's offset from a ring's center in ring units, and that offset's length. */
+  const unit = (g: Ring, dx: number, dy: number): { u: number; v: number; q: number } => {
+    const u = (dx * g.cos + dy * g.sin) / g.a;
+    const v = (-dx * g.sin + dy * g.cos) / g.b;
+    return { u, v, q: Math.hypot(u, v) };
   };
 
-  const toReal = (x: number, y: number): PointKm => {
-    for (let k = 0; k < cities.length; k++) {
-      const c = cities[k] as WarpCity;
-      const dx = x - c.x * sg;
-      const dy = y - c.y * sg;
-      const d = Math.hypot(dx, dy);
-      if (d < R * sg) {
-        if (d === 0) return { x: c.x, y: c.y };
-        const r = (profiles[k] as CityProfile).inverse(d);
-        return { x: c.x + (dx / d) * r, y: c.y + (dy / d) * r };
+  const toWorld = (x: number, y: number): PointKm => {
+    let wx = x * sg;
+    let wy = y * sg;
+    for (const g of rings) {
+      const { u, v, q } = unit(g, x - g.c.x, y - g.c.y);
+      if (q > 0 && q < g.ringKm) {
+        const e = (g.f(q) - q * sg) / q;
+        const pu = u * e * g.a;
+        const pv = v * e * g.b;
+        wx += pu * g.cos - pv * g.sin;
+        wy += pu * g.sin + pv * g.cos;
       }
     }
-    return { x: x / sg, y: y / sg };
+    for (const sl of slabs) {
+      const t = Math.min(1, Math.max(0, ((x - sl.ox) * sl.dx + (y - sl.oy) * sl.dy - sl.u0) / (sl.u1 - sl.u0)));
+      const m = sl.T * ease(t);
+      wx += m * sl.dx;
+      wy += m * sl.dy;
+    }
+    return { x: wx, y: wy };
+  };
+
+  const toReal = (X: number, Y: number): PointKm => {
+    // A start from the nearest ring (exact for one round ring) and from the bands, then Newton's method.
+    let x = X / sg;
+    let y = Y / sg;
+    let sx = 0;
+    let sy = 0;
+    for (let k = 0; k < 6 && slabs.length; k++) {
+      sx = 0;
+      sy = 0;
+      for (const sl of slabs) {
+        const t = Math.min(1, Math.max(0, ((x - sl.ox) * sl.dx + (y - sl.oy) * sl.dy - sl.u0) / (sl.u1 - sl.u0)));
+        const m = sl.T * ease(t);
+        sx += m * sl.dx;
+        sy += m * sl.dy;
+      }
+      x = (X - sx) / sg;
+      y = (Y - sy) / sg;
+    }
+    let best = 1;
+    for (const g of rings) {
+      const wx = X - sx - g.c.x * sg;
+      const wy = Y - sy - g.c.y * sg;
+      // World offset in ring units has length f(q) (see toWorld), so invert the profile on that length.
+      const uw = (wx * g.cos + wy * g.sin) / g.a;
+      const vw = (-wx * g.sin + wy * g.cos) / g.b;
+      const dw = Math.hypot(uw, vw);
+      const k = dw / (g.ringKm * sg);
+      if (k < best && dw > 0) {
+        best = k;
+        const r = g.inverse(dw);
+        const pu = (uw / dw) * r * g.a;
+        const pv = (vw / dw) * r * g.b;
+        x = g.c.x + pu * g.cos - pv * g.sin;
+        y = g.c.y + pu * g.sin + pv * g.cos;
+      }
+    }
+    let t = toWorld(x, y);
+    let err = Math.hypot(t.x - X, t.y - Y);
+    const h = 1e-4;
+    for (let it = 0; it < 40 && err > 1e-7; it++) {
+      const pa = toWorld(x + h, y);
+      const pb = toWorld(x, y + h);
+      const j11 = (pa.x - t.x) / h;
+      const j21 = (pa.y - t.y) / h;
+      const j12 = (pb.x - t.x) / h;
+      const j22 = (pb.y - t.y) / h;
+      const det = j11 * j22 - j12 * j21;
+      const ex = t.x - X;
+      const ey = t.y - Y;
+      const sx = (j22 * ex - j12 * ey) / det;
+      const sy = (j11 * ey - j21 * ex) / det;
+      let moved = false;
+      for (let step = 1, m = 0; m < 20; m++, step /= 2) {
+        const nu = toWorld(x - sx * step, y - sy * step);
+        const e = Math.hypot(nu.x - X, nu.y - Y);
+        if (e < err) {
+          x -= sx * step;
+          y -= sy * step;
+          t = nu;
+          err = e;
+          moved = true;
+          break;
+        }
+      }
+      if (!moved) break;
+    }
+    return { x, y };
   };
 
   return { geoDistance, profile, cities, toWorld, toReal };

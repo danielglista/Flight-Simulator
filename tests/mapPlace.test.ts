@@ -16,8 +16,8 @@ function at(geo: number) {
 describe('data files', () => {
   it('validate', () => {
     expect(sf.scales.geoDistance).toBe(25);
-    expect(places.cities).toHaveLength(2);
-    expect(places.airports.map((a) => a.id)).toEqual(['DCA', 'PHL', 'SBY']);
+    expect(places.cities).toHaveLength(4);
+    expect(places.airports.map((a) => a.id)).toEqual(['DCA', 'PHL', 'SBY', 'JFK', 'BOS']);
   });
   it('give named errors for bad data', () => {
     expect(() => validateScales({})).toThrow(MapDataError);

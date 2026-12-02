@@ -1,7 +1,7 @@
 import { project, type PointKm } from './project';
-import type { Airport, City, MapBox, MapScales, PlacesFile } from './types';
+import type { Airport, City, MapBox, MapScales, PlacesFile, SlabDef } from './types';
 import { makeField, type MapField, type Stamp } from './stamp';
-import { makeWarp, type Warp, type WarpShape } from './warp';
+import { makeWarp, type Slab, type Warp, type WarpCity, type WarpShape } from './warp';
 import { convexHull, convexOverlap, type Polygon } from '../../src/sim/world/polygon';
 
 /** Clear space kept between an airport outline and a city core box, world km. */
@@ -140,19 +140,28 @@ function corridorFor(center: PointKm, headingDeg: number): PointKm[] {
 export function placeAll(
   scales: MapScales,
   box: MapBox,
-  warpShape: WarpShape,
+  warpShape: WarpShape & { readonly slabs?: readonly SlabDef[] },
   places: PlacesFile,
 ): Placement {
+  const slabDefs = warpShape.slabs ?? [];
   const realCities = places.cities.map((c) => ({ c, real: project(c.lat, c.lon) }));
   const warp = makeWarp(
     scales.geoDistance,
     scales.cityCore,
-    realCities.map(({ c, real }) => {
+    realCities.map(({ c, real }): WarpCity => {
       if (!c.warp) return { id: c.id, x: real.x, y: real.y };
-      const center = project(c.warp.lat, c.warp.lon);
-      return { id: c.id, x: center.x, y: center.y, shape: { ...warpShape, coreKm: c.warp.coreKm, rampKm: c.warp.rampKm } };
+      const w = c.warp;
+      const center = project(w.lat, w.lon);
+      const shape = { ...warpShape, coreKm: w.coreKm, rampKm: w.rampKm, ...(w.plateauEndKm === undefined ? {} : { plateauEndKm: w.plateauEndKm }), ...(w.ringKm === undefined ? {} : { ringKm: w.ringKm }) };
+      return { id: c.id, x: center.x, y: center.y, shape, ...(w.scale === undefined ? {} : { core: w.scale }), ...(w.power ? { power: w.power } : {}) };
     }),
     warpShape,
+    slabDefs.map((s): Slab => {
+      const a = project(s.from[0], s.from[1]);
+      const b = project(s.to[0], s.to[1]);
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      return { ox: a.x, oy: a.y, dx: (b.x - a.x) / len, dy: (b.y - a.y) / len, u0: s.u0, u1: s.u1, T: s.T };
+    }),
   );
   const wbox = worldBox(box, scales.geoDistance);
 
@@ -236,12 +245,26 @@ export function placeAll(
     }
   }
 
+  const drawn: Stamp[] = (places.stamps ?? []).map((s) => {
+    const c = project(s.lat, s.lon);
+    return {
+      id: s.id,
+      real: c,
+      scale: s.scale,
+      fadeKm: s.fadeKm,
+      world: warp.toWorld(c.x, c.y),
+      outline: s.outline.map(([lon, lat]) => {
+        const q = project(lat, lon);
+        return { x: q.x - c.x, y: q.y - c.y };
+      }),
+    };
+  });
   const stamps: Stamp[] = placed.flatMap((p) => {
     const fade = p.airport.stampFadeKm;
     if (fade === undefined) return [];
     return [{ id: p.airport.id, real: p.real, outline: outlineLocalKm(p.airport), world: p.world, scale: p.scale, fadeKm: fade }];
   });
-  return { warp, field: makeField(warp, stamps), box: wbox, cities, airports: placed };
+  return { warp, field: makeField(warp, [...drawn, ...stamps]), box: wbox, cities, airports: placed };
 }
 
 /** Straight-line distance in world km between two placed points. */

@@ -8,6 +8,9 @@
     "buildingHeight": 3
   },
   "grid": { "baseCellM": 20, "patchCellM": 10, "patchMarginKm": 0.3 },
-  "box": { "south": 37.3, "north": 40.7, "west": -78.4, "east": -73.9 },
-  "warp": { "coreKm": 4, "rampKm": 8, "plateauEndKm": 80, "ringKm": 90 }
+  "box": { "south": 37.3, "north": 43.06, "west": -78.4, "east": -69.81 },
+  "warp": { "coreKm": 4, "rampKm": 8, "plateauEndKm": 80, "ringKm": 90, "slabs": [
+    {"from": [39.9526, -75.1652], "to": [40.68, -74.01], "u0": 8, "u1": 105, "T": 1.5},
+    {"from": [40.68, -74.01], "to": [42.357, -71.062], "u0": 125, "u1": 215, "T": -1.5}
+  ] }
 }

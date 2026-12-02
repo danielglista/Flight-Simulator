@@ -31,7 +31,7 @@ export interface ScalesFile {
   readonly scales: MapScales;
   readonly grid: GridSettings;
   readonly box: MapBox;
-  readonly warp: WarpShape;
+  readonly warp: WarpShape & { readonly slabs?: readonly SlabDef[] };
 }
 
 export interface City {
@@ -47,7 +47,19 @@ export interface City {
    * The city's own warp: its center (which may sit between the city and its airport, so both fall in
    * the core) and its core and ramp radii, real km. The ring is shared. Defaults to the city center and scales.warp.
    */
-  readonly warp?: { readonly lat: number; readonly lon: number; readonly coreKm: number; readonly rampKm: number };
+  readonly warp?: {
+    readonly lat: number;
+    readonly lon: number;
+    readonly coreKm: number;
+    readonly rampKm: number;
+    /** Real m per world m in the core, away from scales.cityCore. */
+    readonly scale?: number;
+    /** The plateau end and the ring, real km, away from scales.warp (a city may have its own ring). */
+    readonly plateauEndKm?: number;
+    readonly ringKm?: number;
+    /** A power curve (E_PLAN warp options) in place of the three-part profile; `oval` stretches its rings. */
+    readonly power?: { readonly oval?: { readonly a: number; readonly b: number; readonly deg: number } };
+  };
 }
 
 export interface Airport {
@@ -83,9 +95,31 @@ export interface Airport {
   readonly stampAnchorKm?: { readonly x: number; readonly y: number };
 }
 
+/** A piece of the map drawn at its own scale, like an airport, with the land bent to meet it (Manhattan). */
+export interface PlaceStamp {
+  readonly id: string;
+  readonly lat: number;
+  readonly lon: number;
+  /** Real km per world km inside. */
+  readonly scale: number;
+  readonly fadeKm: number;
+  /** Convex, counterclockwise, lon and lat. */
+  readonly outline: readonly LonLatPoint[];
+}
+
 export interface PlacesFile {
   readonly cities: readonly City[];
   readonly airports: readonly Airport[];
+  readonly stamps?: readonly PlaceStamp[];
+}
+
+/** A band of land added (T > 0) or removed (T < 0) along the line from one point to another, world km, over real km u0 to u1. */
+export interface SlabDef {
+  readonly from: readonly [number, number];
+  readonly to: readonly [number, number];
+  readonly u0: number;
+  readonly u1: number;
+  readonly T: number;
 }
 
 /** Lon, lat. */

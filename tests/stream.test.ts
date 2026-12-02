@@ -39,7 +39,7 @@ describe('streaming the built map (S2)', () => {
       for (const id of loaded()) seen.add(id);
       most = Math.max(most, loaded().length);
     }
-    expect(new Set([...seen].map((id) => id.split(',')[0])).size).toBe(4);
+    expect(new Set([...seen].map((id) => id.split(',')[0])).size).toBe(5);
     expect(most).toBeLessThan(index.regions.length);
     expect(loaded().filter((id) => id.startsWith('0,'))).toEqual([]);
     // A patch goes with the last region it touches.

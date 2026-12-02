@@ -32,13 +32,19 @@ describe('patch windows', () => {
   });
   it('plans one patch per airport and city', () => {
     const specs = planPatches(placement, sf.grid);
-    expect(specs.map((s) => `${s.kind}:${s.id}`)).toEqual(['airport:DCA', 'airport:PHL', 'airport:SBY', 'city:dc', 'city:phl-city']);
+    expect(specs.map((s) => `${s.kind}:${s.id}`)).toEqual(['airport:DCA', 'airport:PHL', 'airport:SBY', 'airport:JFK', 'airport:BOS', 'city:dc', 'city:phl-city', 'city:ny', 'city:boston']);
   });
 });
 
-describe('buildWithPatches', { timeout: 60000 }, () => {
+describe('buildWithPatches', { timeout: 180000 }, () => {
   const land: PolygonGeo[] = [{ rings: [[[-80, 37], [-73, 37], [-73, 41], [-80, 41]]] }];
-  const input = { placement, box: sf.box, land, lakes: [], rivers: [], elevationAt: () => 30 };
+  // The original five places: a patch at New York's size is slow, and the mechanics are the same.
+  const small = {
+    ...placement,
+    airports: placement.airports.filter((a) => ['DCA', 'PHL', 'SBY'].includes(a.airport.id)),
+    cities: placement.cities.filter((c) => ['dc', 'phl-city'].includes(c.city.id)),
+  };
+  const input = { placement: small, box: sf.box, land, lakes: [], rivers: [], elevationAt: () => 30 };
 
   it('builds a coarse base and finer patches that line up with it', () => {
     const { base, patches } = buildWithPatches(input, sf.grid);
@@ -51,9 +57,11 @@ describe('buildWithPatches', { timeout: 60000 }, () => {
     }
   });
   it('honors 5 m patches', () => {
-    const { patches } = buildWithPatches(input, { ...sf.grid, patchCellM: 5 });
+    // One airport is enough; every patch at 5 m takes minutes.
+    const one = { ...input, placement: { ...small, airports: small.airports.slice(0, 1), cities: [] } };
+    const { patches } = buildWithPatches(one, { ...sf.grid, patchCellM: 5 });
     expect(patches[0]!.skeleton.grid.cellSize).toBe(5);
-    const ten = buildWithPatches(input, sf.grid).patches[0]!;
+    const ten = buildWithPatches(one, sf.grid).patches[0]!;
     expect(patches[0]!.skeleton.grid.cols).toBe(ten.skeleton.grid.cols * 2);
   });
   it('levels the airport ground in the base and in the patch', () => {

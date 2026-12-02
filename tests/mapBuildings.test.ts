@@ -65,7 +65,7 @@ describe('building generator', () => {
 });
 
 describe('housing density', () => {
-  const { types } = validateDistricts(districtsJson, ['dc', 'phl-city']);
+  const { types } = validateDistricts(districtsJson, ['dc', 'phl-city', 'ny', 'boston']);
   const level = (id: string, density: Density, ring: [number, number][] = []): District => ({ id, cityId: 'dc', type: 'housing', density, ring });
   const housing = (density: Density): BuildingInput => ({ ...base, districts: [level('h', density)], styles: types, code: () => (density >= 4 ? Terrain.residential : Terrain.suburb) });
 
