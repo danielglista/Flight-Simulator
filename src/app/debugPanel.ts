@@ -4,7 +4,7 @@ import { GRAVITY } from '../config/flight';
 import { DAY_STEPS } from '../config/sun';
 import { sunPosition, sunStep, timeOfDay } from '../sim/sun';
 import { sunForStep } from '../views/sunLight';
-import { FRAME_SAMPLES, SIDE_FX, VS_MODE } from '../config/display';
+import { FRAME_SAMPLES, SIDE_FX, SIDE_SWEEP, VS_MODE } from '../config/display';
 import { stallState } from '../sim/flight/aero';
 import { levelStallSpeed, vSpeeds } from '../sim/flight/vspeeds';
 import { spoilersOut } from '../sim/flight/ground';
@@ -106,6 +106,71 @@ export function createDebugPanel(o: DebugOptions): DebugPanel | null {
   });
   fgLine.append(el('span', 'debug-name', 'Side foreground'), fgBox);
 
+  const sweepLine = el('label', 'debug-slider');
+  const sweepBox = el('input');
+  sweepBox.type = 'checkbox';
+  sweepBox.checked = SIDE_FX.sweep;
+  sweepBox.addEventListener('change', () => {
+    SIDE_FX.sweep = sweepBox.checked;
+    sweepBox.blur();
+    o.onDisplayChange?.();
+  });
+  sweepLine.append(el('span', 'debug-name', 'Side terrain sweep'), sweepBox);
+
+  const tiltLine = el('label', 'debug-slider');
+  const tiltInput = el('input');
+  tiltInput.type = 'range';
+  tiltInput.min = '0';
+  tiltInput.max = '200';
+  tiltInput.step = '10';
+  tiltInput.value = String(SIDE_SWEEP.tiltPx);
+  const tiltText = el('span', undefined, `${SIDE_SWEEP.tiltPx} px`);
+  tiltInput.addEventListener('input', () => {
+    SIDE_SWEEP.tiltPx = Number(tiltInput.value);
+    tiltText.textContent = `${SIDE_SWEEP.tiltPx} px`;
+    o.onDisplayChange?.();
+  });
+  tiltInput.addEventListener('change', () => tiltInput.blur());
+  tiltLine.append(el('span', 'debug-name', 'Sweep tilt'), tiltInput, tiltText);
+
+  const pixelLine = el('label', 'debug-slider');
+  const pixelInput = el('input');
+  pixelInput.type = 'range';
+  pixelInput.min = '1';
+  pixelInput.max = '4';
+  pixelInput.step = '1';
+  pixelInput.value = String(SIDE_SWEEP.pixel);
+  const pixelText = el('span', undefined, `${SIDE_SWEEP.pixel} px`);
+  pixelInput.addEventListener('input', () => {
+    SIDE_SWEEP.pixel = Number(pixelInput.value);
+    pixelText.textContent = `${SIDE_SWEEP.pixel} px`;
+    o.onDisplayChange?.();
+  });
+  pixelInput.addEventListener('change', () => pixelInput.blur());
+  pixelLine.append(el('span', 'debug-name', 'Sweep pixel size'), pixelInput, pixelText);
+
+  const paletteLine = el('label', 'debug-slider');
+  const paletteBox = el('input');
+  paletteBox.type = 'checkbox';
+  paletteBox.checked = SIDE_SWEEP.palette;
+  paletteBox.addEventListener('change', () => {
+    SIDE_SWEEP.palette = paletteBox.checked;
+    paletteBox.blur();
+    o.onDisplayChange?.();
+  });
+  paletteLine.append(el('span', 'debug-name', 'Sweep palette'), paletteBox);
+
+  const housesLine = el('label', 'debug-slider');
+  const housesBox = el('input');
+  housesBox.type = 'checkbox';
+  housesBox.checked = SIDE_FX.sweepHouses;
+  housesBox.addEventListener('change', () => {
+    SIDE_FX.sweepHouses = housesBox.checked;
+    housesBox.blur();
+    o.onDisplayChange?.();
+  });
+  housesLine.append(el('span', 'debug-name', 'Sweep buildings'), housesBox);
+
   const vsLine = el('label', 'debug-slider');
   const vsBox = el('input');
   vsBox.type = 'checkbox';
@@ -177,7 +242,7 @@ export function createDebugPanel(o: DebugOptions): DebugPanel | null {
     g.append(el('h3', undefined, title), ...kids);
     return g;
   };
-  root.append(group('SUN', sunLine, holdLine, sunText), tuningBox, group('SIDE VIEW', fgLine), group('INSTRUMENTS', vsLine), group('START', startsBox), ...(o.map ? [group('MAP', ringLine, mapText)] : []), group('FLIGHT', flight), group('SCALES', scalesText), group('FRAME TIMING (ms)', timingText, clear));
+  root.append(group('SUN', sunLine, holdLine, sunText), tuningBox, group('SIDE VIEW', fgLine, sweepLine, tiltLine, pixelLine, paletteLine, housesLine), group('INSTRUMENTS', vsLine), group('START', startsBox), ...(o.map ? [group('MAP', ringLine, mapText)] : []), group('FLIGHT', flight), group('SCALES', scalesText), group('FRAME TIMING (ms)', timingText, clear));
 
   function refresh(): void {
     if (root!.hidden) return;

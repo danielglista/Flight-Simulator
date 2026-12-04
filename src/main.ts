@@ -521,7 +521,7 @@ const mapDebug = streamed && {
     return `regions          ${streamed.regions.grid.store?.parts.length ?? 0} of ${streamed.total}\nterrain canvases ${held.terrain}\nbuilding tiles   ${held.tiles}`;
   },
 };
-const debug = createDebugPanel({ loop, scales, map: mapDebug, timing, heightAt: world.heightAt, groundKind: world.groundKind, starts: STARTS, onDisplayChange: () => panels.instruments.requestDraw() });
+const debug = createDebugPanel({ loop, scales, map: mapDebug, timing, heightAt: world.heightAt, groundKind: world.groundKind, starts: STARTS, onDisplayChange: () => { panels.instruments.requestDraw(); panels.side.requestDraw(); } });
 
 // While running, the loop draws every frame. Draw on demand only when paused.
 const redrawBoth = (): void => {

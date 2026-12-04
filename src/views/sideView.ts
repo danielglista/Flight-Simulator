@@ -1,4 +1,4 @@
-import { AGL_TEXT_LIMIT_M, APPROACH_PATH_DEG, ALT_TAPE_MAX_HEIGHT_PX, ALT_TAPE_PX_PER_FT, ALT_TAPE_WIDTH_PX, ALT_TREND_S, FOREGROUND_ALPHA, FOREGROUND_DARKEN, FOREGROUND_MAX_RISE_PX, GHOST_ALPHA, SIDE_FOREGROUND, SIDE_FX, SIDE_LAYERS, SLOPE_SHADE_BODY, type SideLayer, type Size } from '../config/display';
+import { AGL_TEXT_LIMIT_M, APPROACH_PATH_DEG, ALT_TAPE_MAX_HEIGHT_PX, ALT_TAPE_PX_PER_FT, ALT_TAPE_WIDTH_PX, ALT_TREND_S, FOREGROUND_ALPHA, FOREGROUND_DARKEN, FOREGROUND_MAX_RISE_PX, GHOST_ALPHA, SIDE_FOREGROUND, SIDE_FX, SIDE_LAYERS, SIDE_SWEEP, SIDE_SWEEP_PALETTE, SLOPE_SHADE_BODY, type SideLayer, type Size } from '../config/display';
 import { GUIDE_COLOR, BUG_COLOR, STALL_COLOR, WARN_COLOR, FOREGROUND_TINT, PATH_LINE_COLOR, SEA_COLOR, SKY_BANDS, TAPE_BACK_COLOR, TERRAIN_COLORS, TREND_COLOR, waterColor, type Rgb } from '../config/palette';
 import type { ScaleConfig } from '../config/scales';
 import type { Sun } from '../config/sun';
@@ -39,7 +39,7 @@ import {
   xToDistance,
 } from './sideCamera';
 import { zoomLabel, type Point } from './camera';
-import { envelope, laneOffsets, slopeShade } from './sideLayers';
+import { createSweepSamples, envelope, laneOffsets, packRgb, slopeShade, snapToPalette, sweepColumn } from './sideLayers';
 import { drawRunwayRemaining, type TakeoffHud } from './takeoffStrip';
 import type { ApNoticeText } from './autopilotText';
 
@@ -252,13 +252,124 @@ export function createSideView(grid: WorldGrid, scale: ScaleConfig): SideView {
     return false;
   }
 
-  function drawGround(ctx: CanvasRenderingContext2D, view: Size, craft: Craft, zoom: number, base: number, sun: Sun) {
-    for (const layer of SIDE_LAYERS) {
-      drawProfile(ctx, view, zoom, layerSlice(craft, view, zoom, layer), layer.haze, base);
-      sideBuildings.drawSkyline(ctx, view, craft, zoom, base, SIDE_FX.parallax ? layer : { ...layer, k: 1 }, HAZE_COLOR, sun);
-      sideLandmarks.drawSkyline(ctx, view, craft, zoom, base, SIDE_FX.parallax ? layer : { ...layer, k: 1 }, HAZE_COLOR, sun);
+  const sweepSamples = createSweepSamples(grid, scale, SIDE_SWEEP.stepM);
+  let sweepImage: { readonly canvas: HTMLCanvasElement; readonly off: CanvasRenderingContext2D; readonly data: ImageData; readonly px: Uint32Array } | null = null;
+
+  function sweepTarget(view: Size) {
+    if (sweepImage && sweepImage.canvas.width === view.width && sweepImage.canvas.height === view.height) return sweepImage;
+    const canvas = document.createElement('canvas');
+    canvas.width = view.width;
+    canvas.height = view.height;
+    const off = canvas.getContext('2d');
+    if (!off) return null;
+    const data = off.createImageData(view.width, view.height);
+    sweepImage = { canvas, off, data, px: new Uint32Array(data.data.buffer) };
+    return sweepImage;
+  }
+
+  /** A packed color mixed toward `to` by `t`. */
+  const toward = (c: number, to: Rgb, t: number): number => {
+    const r = c & 255;
+    const g = (c >> 8) & 255;
+    const b = (c >> 16) & 255;
+    return packRgb(r + (to[0] - r) * t, g + (to[1] - g) * t, b + (to[2] - b) * t);
+  };
+  const BLACK: Rgb = [0, 0, 0];
+  /** 4 x 4 ordered dither thresholds. */
+  const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16);
+
+  /**
+   * The backdrop swept cell by cell, in map colors (E9). No parallax: one mountain spans every distance.
+   * Terrain is looked up in `sweepSamples` and written as pixels, so a frame costs little however the plane turns.
+   * With chunky pixels it is drawn small and scaled up, on a grid fixed to the ground so it does not crawl in flight.
+   */
+  function drawSweep(ctx: CanvasRenderingContext2D, view: Size, craft: Craft, zoom: number, base: number): void {
+    const { farM, stepM, hazeSteps, haze, edgePx, edgeAlpha, tiltPx, pixel, palette } = SIDE_SWEEP;
+    // One spare pixel each way, since the grid starts up to a pixel off the top and left edges.
+    const size = { width: Math.ceil(view.width / pixel) + 1, height: Math.ceil(view.height / pixel) + 1 };
+    const target = sweepTarget(size);
+    if (!target) return;
+    const { px } = target;
+    px.fill(0); // transparent: the sky shows through
+    sweepSamples.refresh();
+    const w = sliceWindow(craft, view, zoom);
+    const mpp = sideMetersPerPixel(zoom);
+    const step = mpp * pixel;
+    const sin = Math.sin(w.heading);
+    const cos = Math.cos(w.heading);
+    const along = w.origin.x * sin + w.origin.y * cos;
+    const lead = along - Math.floor(along / step) * step;
+    const samples = Math.floor(farM / stepM) + 1;
+    const zeroRow = Math.round(heightToY(view, zoom, 0, base));
+    const top0 = (((zeroRow % pixel) + pixel) % pixel) - pixel; // screen row of the image's first row
+    const rowsPerM = 1 / verticalMetersPerPixel(zoom);
+    const levels = palette ? SIDE_SWEEP_PALETTE.steps : hazeSteps;
+    const hazeMax = palette ? SIDE_SWEEP_PALETTE.haze : haze;
+    /** A color seen `far` (0 to 1) of the way out: flat haze steps, dithered into each other when the palette is on. */
+    const hazedAt = (color: number, far: number): ((x: number, row: number) => number) => {
+      const at = (level: number): number => toward(color, HAZE_COLOR, (hazeMax * level) / (levels - 1));
+      const depth = palette ? far * (levels - 1) : Math.min(levels - 1, Math.floor(far * levels));
+      const near = at(Math.floor(depth));
+      const part = depth - Math.floor(depth);
+      const next = part > 0 ? at(Math.floor(depth) + 1) : near;
+      return (x, row) => (part > (DITHER[(row & 3) * 4 + (x & 3)] as number) ? next : near);
+    };
+    // For the buildings: the highest row that ground nearer than each sample reaches, per column.
+    const horizon = SIDE_FX.sweepHouses ? new Int16Array(size.width * samples) : null;
+    for (let col = 0; col < size.width; col++) {
+      const d = col * step + step / 2 - lead;
+      const ax = w.origin.x + sin * d;
+      const ay = w.origin.y + cos * d;
+      // Left of the heading is (-cos, sin), as in shiftLeft.
+      const xAt = (i: number): number => ax - cos * stepM * i;
+      const yAt = (i: number): number => ay + sin * stepM * i;
+      let reached = size.height;
+      const rowAt = (i: number): number => {
+        if (horizon) horizon[col * samples + i] = reached;
+        return Math.round((zeroRow - top0 - sweepSamples.height(xAt(i), yAt(i)) * rowsPerM - (tiltPx * i * stepM) / farM) / pixel);
+      };
+      sweepColumn(samples, rowAt, size.height, Math.max(1, edgePx / pixel), (i, top, height, crest) => {
+        reached = top;
+        const raw = sweepSamples.color(xAt(i), yAt(i));
+        const shade = hazedAt(palette ? snapToPalette(raw) : raw, i / samples);
+        let k = top * size.width + col;
+        for (let row = top; row < top + height; row++, k += size.width) px[k] = shade(col, row);
+        // `k` is now the pixel just under the strip.
+        if (crest && top + height < size.height) px[k] = toward(px[k] as number, BLACK, edgeAlpha);
+      });
     }
-    sideBuildings.drawBeside(ctx, view, craft, zoom, base, HAZE_COLOR, sun);
+    if (horizon) {
+      sideBuildings.drawSweep({
+        px,
+        width: size.width,
+        window: w,
+        farM,
+        column: (d) => Math.floor((d + lead) / step),
+        row: (h, left) => Math.round((zeroRow - top0 - h * rowsPerM - (tiltPx * left) / farM) / pixel),
+        limit: (x, left) => horizon[x * samples + Math.min(samples - 1, Math.floor(left / stepM))] as number,
+        // Not snapped: roof colors are a short list already, and the terrain's would turn red roofs grey.
+        shader: (c, left) => hazedAt(packRgb(c[0], c[1], c[2]), left / farM),
+      });
+    }
+    target.off.putImageData(target.data, 0, 0);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(target.canvas, -Math.round(lead / mpp), top0, size.width * pixel, size.height * pixel);
+    ctx.restore();
+  }
+
+  function drawGround(ctx: CanvasRenderingContext2D, view: Size, craft: Craft, zoom: number, base: number, sun: Sun) {
+    if (SIDE_FX.sweep) drawSweep(ctx, view, craft, zoom, base);
+    const housesInSweep = SIDE_FX.sweep && SIDE_FX.sweepHouses;
+    for (const layer of SIDE_LAYERS) {
+      if (!SIDE_FX.sweep) drawProfile(ctx, view, zoom, layerSlice(craft, view, zoom, layer), layer.haze, base);
+      const skyline = SIDE_FX.parallax && !SIDE_FX.sweep ? layer : { ...layer, k: 1 };
+      // Under the tilted sweep a layer's skyline rises with the ground at its middle distance (roughly: one lift per layer).
+      const lifted = SIDE_FX.sweep ? base - ((SIDE_SWEEP.tiltPx * (layer.nearM + layer.farM)) / 2 / SIDE_SWEEP.farM) * verticalMetersPerPixel(zoom) : base;
+      if (!housesInSweep) sideBuildings.drawSkyline(ctx, view, craft, zoom, lifted, skyline, HAZE_COLOR, sun);
+      sideLandmarks.drawSkyline(ctx, view, craft, zoom, lifted, skyline, HAZE_COLOR, sun);
+    }
+    sideBuildings.drawBeside(ctx, view, craft, zoom, base, HAZE_COLOR, sun, !housesInSweep);
     sideLandmarks.drawBeside(ctx, view, craft, zoom, base, HAZE_COLOR, sun);
     const w = sliceWindow(craft, view, zoom);
     const main = sliceAlong(grid, scale, w.origin, w.heading, w.length, w.samples);

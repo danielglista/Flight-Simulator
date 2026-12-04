@@ -1,4 +1,4 @@
-import { SIDE_BUILDING_BESIDE_HAZE, SIDE_BUILDING_BESIDE_M, SIDE_BUILDING_FLOOR_M, SIDE_BUILDING_WINDOW_MAX_MPP, type Size } from '../config/display';
+import { SIDE_BUILDING_BESIDE_HAZE, SIDE_BUILDING_BESIDE_M, SIDE_BUILDING_FLOOR_M, SIDE_BUILDING_WINDOW_MAX_MPP, SIDE_SWEEP_HOUSES, type Size } from '../config/display';
 import { SIDE_WINDOW_COLOR, type Rgb } from '../config/palette';
 import type { ScaleConfig } from '../config/scales';
 import type { Sun } from '../config/sun';
@@ -130,11 +130,51 @@ export function skylineRuns(blocks: Iterable<Block>, columns: number): Block[] {
   return out;
 }
 
+/** The terrain sweep's image, as buildings are painted into it. Rows and columns are the image's own pixels. */
+export interface SweepImage {
+  readonly px: Uint32Array;
+  readonly width: number;
+  readonly window: SliceWindow;
+  /** Farthest distance left of the line the sweep reaches (world m). */
+  readonly farM: number;
+  /** Column holding the point `along` meters down the window. */
+  column(along: number): number;
+  /** Row of world height `h` at distance `left`. */
+  row(h: number, left: number): number;
+  /** Rows from here down are hidden at column `x` by ground nearer than `left`. */
+  limit(x: number, left: number): number;
+  /** The color of each pixel for `color` seen at distance `left`, hazed as the ground there is. */
+  shader(color: Rgb, left: number): (x: number, row: number) => number;
+}
+
+/**
+ * One building in the sweep image: columns [x0, x1), rows [top, foot), the first row its roof and the rest wall, drawn
+ * only above each column's `limit`.
+ */
+export function paintHouse(
+  px: Uint32Array,
+  width: number,
+  x0: number,
+  x1: number,
+  top: number,
+  foot: number,
+  limit: (x: number) => number,
+  roof: (x: number, row: number) => number,
+  wall: (x: number, row: number) => number,
+): void {
+  for (let x = Math.max(0, x0); x < Math.min(width, x1); x++) {
+    const end = Math.min(foot, limit(x), px.length / width);
+    for (let row = Math.max(0, top); row < end; row++) px[row * width + x] = (row === top ? roof : wall)(x, row);
+  }
+}
+
 export interface SideBuildings {
+  /** Every building left of the line into the terrain sweep, far ones first (E9). */
+  drawSweep(image: SweepImage): void;
   /** A parallax layer's skyline: buildings whose middles lie in its band, hazed. Draw over that layer's terrain. */
   drawSkyline(ctx: CanvasRenderingContext2D, view: Size, craft: Craft, zoom: number, base: number, layer: { readonly nearM: number; readonly farM: number; readonly haze: number; readonly k: number }, haze: Rgb, sun: Sun): void;
   /** Buildings just off the flight line, dimmed. Draw BEFORE the main terrain, which hides their feet. */
-  drawBeside(ctx: CanvasRenderingContext2D, view: Size, craft: Craft, zoom: number, base: number, haze: Rgb, sun: Sun): void;
+  drawBeside(ctx: CanvasRenderingContext2D, view: Size, craft: Craft, zoom: number, base: number, haze: Rgb, sun: Sun, farSide?: boolean): void;
   /** Buildings the flight line goes through, solid: what is drawn here can be hit. Draw over the main terrain. */
   drawCrossed(ctx: CanvasRenderingContext2D, view: Size, craft: Craft, zoom: number, base: number, sun: Sun): void;
 }
@@ -243,16 +283,38 @@ export function createSideBuildings(grid: WorldGrid, scale: ScaleConfig): SideBu
   }
 
   return {
+    drawSweep(image) {
+      const w = image.window;
+      const dx = Math.sin(w.heading);
+      const dy = Math.cos(w.heading);
+      const { minRows, wall, shades } = SIDE_SWEEP_HOUSES;
+      const found = inBand(w, 0, image.farM).map((s) => ({ ...s, left: -(s.b.x - w.origin.x) * dy + (s.b.y - w.origin.y) * dx }));
+      found.sort((p, q) => q.left - p.left);
+      for (const { b, from, to, left } of found) {
+        const x0 = image.column(from);
+        const x1 = Math.max(x0 + 1, image.column(to));
+        if (x1 <= 0 || x0 >= image.width) continue;
+        const ground = groundOf(b);
+        const foot = image.row(ground, left);
+        const top = Math.min(image.row(ground + b.height, left), foot - minRows);
+        const color = roofColor(b);
+        // The same house keeps its shade from frame to frame: picked by where it stands.
+        const k = shades[Math.abs(Math.round(b.x * 7 + b.y * 13)) % shades.length] as number;
+        const roof = image.shader([color[0] * k, color[1] * k, color[2] * k], left);
+        const side = image.shader([color[0] * wall, color[1] * wall, color[2] * wall], left);
+        paintHouse(image.px, image.width, x0, x1, top, foot, (x) => image.limit(x, left), roof, side);
+      }
+    },
     drawSkyline(ctx, view, craft, zoom, base, layer, haze, sun) {
       const w = sliceWindow(craft, view, zoom, layer.k);
       const blocks: Block[] = [];
       for (const s of inBand(w, layer.nearM, layer.farM)) blocks.push(...walls(view, zoom, base, w, s, haze, layer.haze, sun));
       fill(ctx, skylineRuns(blocks, view.width));
     },
-    drawBeside(ctx, view, craft, zoom, base, haze, sun) {
+    drawBeside(ctx, view, craft, zoom, base, haze, sun, farSide = true) {
       const w = sliceWindow(craft, view, zoom);
       const blocks: Block[] = [];
-      for (const s of inBand(w, -SIDE_BUILDING_BESIDE_M, SIDE_BUILDING_BESIDE_M)) {
+      for (const s of inBand(w, -SIDE_BUILDING_BESIDE_M, farSide ? SIDE_BUILDING_BESIDE_M : 0)) {
         if (lineSpan(s.b, w.origin.x, w.origin.y, w.heading)) continue; // solid, drawn later
         // Down to the bottom of the panel; the main terrain covers what is below ground.
         for (const wall of walls(view, zoom, base, w, s, haze, SIDE_BUILDING_BESIDE_HAZE, sun)) blocks.push({ ...wall, foot: view.height });

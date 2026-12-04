@@ -143,7 +143,28 @@ export const SIDE_FOREGROUND: SideLayer = { nearM: -250, farM: -120, lanes: 3, k
  * Per-effect switches, to compare by eye. Off, a layer is a single lane at k = 1 at its near edge.
  * parallax and laneBands are wired but still to be checked by eye (C3E steps 3 and 4); foreground is built and toggled at run time too.
  */
-export const SIDE_FX = { parallax: true, laneBands: true, slopeShade: true, foreground: false };
+export const SIDE_FX = { parallax: true, laneBands: true, slopeShade: true, foreground: false, sweep: false, sweepHouses: false };
+/**
+ * Terrain sweep (E9, toggle: SIDE_FX.sweep or the debug panel): in place of SIDE_LAYERS, each column is walked from the
+ * track out to `farM` (world m, to the left) in `stepM` steps and painted in map colors (terrain is cached `stepM` apart,
+ * 20 m being one base cell). Haze rises in `hazeSteps` flat
+ * steps to `haze` at the far end. A crest gets an edge where the ground behind it dipped at least `edgePx` out of sight.
+ * Tilt: ground is drawn higher the farther it is, by up to `tiltPx` at `farM`, as if seen from above; 0 is a pure side
+ * view. In pixels so it is the same at every zoom. The debug panel sets it.
+ */
+export const SIDE_SWEEP = { farM: 1500, stepM: 20, hazeSteps: 4, haze: 0.6, edgePx: 2, edgeAlpha: 0.35, tiltPx: 60, pixel: 3, palette: true };
+/**
+ * The sweep's pixel-art look, set in the debug panel: `SIDE_SWEEP.pixel` is the side of one backdrop pixel in screen
+ * pixels (1 is off), and `SIDE_SWEEP.palette` snaps colors to the top view's terrain colors at these brightnesses, with
+ * `steps` flat haze levels up to `haze`, dithered into each other.
+ */
+export const SIDE_SWEEP_PALETTE = { shades: [0.75, 1, 1.22], steps: 3, haze: 0.45 };
+/**
+ * Buildings inside the sweep (its own switch, SIDE_FX.sweepHouses; needs the sweep): each at its own distance, in place
+ * of the skyline layers. As scenery they are drawn at least `minRows` backdrop pixels tall, a roof row over a darker wall
+ * (`wall` times the roof), with the roof's brightness varied from house to house by `shades`.
+ */
+export const SIDE_SWEEP_HOUSES = { minRows: 2, wall: 0.6, shades: [0.9, 1.1, 1.3] };
 /** Slope shading: strength on skin and snow, the slope (px per column) where it saturates, and the share of that strength the body gets. */
 export const SLOPE_SHADE = 0.25;
 export const SLOPE_SATURATE_PX = 3;

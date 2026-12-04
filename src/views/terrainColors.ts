@@ -67,6 +67,12 @@ export function tinted(color: Rgb, elevationM: number): Rgb {
   ];
 }
 
+/** Color of dry ground of kind `code` at a BASE cell: elevation tint, then hillshade. */
+export function landColor(grid: WorldGrid, scale: ScaleConfig, code: number, col: number, row: number): Rgb {
+  const color = tinted(TERRAIN_COLORS[code] ?? SEA_COLOR, elevationAtCell(grid, col, row));
+  return shaded(color, shadeStep(grid, scale, col, row));
+}
+
 /** True where the contour level changes between this cell and its east or north neighbor. */
 export function onContour(grid: WorldGrid, col: number, row: number): boolean {
   const here = Math.floor(landElevation(grid, col, row) / CONTOUR_M);
@@ -125,8 +131,7 @@ export function colorCells(
           // Wet: colored by depth, so shelves and river beds show. No hillshade or contours.
           color = waterColor(level - elevationAtCell(grid, col, row));
         } else {
-          color = tinted(TERRAIN_COLORS[code] ?? SEA_COLOR, elevationAtCell(grid, col, row));
-          color = shaded(color, shadeStep(grid, scale, col, row));
+          color = landColor(grid, scale, code, col, row);
           if (!NO_CONTOUR.has(code) && onContour(grid, col, row)) {
             color = [color[0] * CONTOUR_DARKEN, color[1] * CONTOUR_DARKEN, color[2] * CONTOUR_DARKEN];
           }
