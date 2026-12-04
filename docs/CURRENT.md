@@ -62,7 +62,7 @@ Keys are physical (`event.code`); text fields never steer. Input bindings: `inpu
 
 ## The map
 
-- Built offline: `node tools/build-map.mjs` reads `data/map/*.json` and writes `public/maps/mid-atlantic/`: an index and one file per region and patch (`tools/map/split.ts`, read by `sim/world/mapFile.ts`). **Rebuild after changing map data.** Validation in `tools/map/validate.ts`; the build and the tests check that airports sit dry and level.
+- Built offline: `node tools/build-map.mjs` reads `data/map/*.json` and writes `public/maps/mid-atlantic/`: an index and one file per region and patch (`tools/map/split.ts`, read by `sim/world/mapFile.ts`). **Rebuild after changing map data.** Cell positions (the slow warp inverse) are cached in `tools/out/cache/` while the warp inputs stay the same; `--no-cache` skips it. Validation in `tools/map/validate.ts`; the build and the tests check that airports sit dry and level.
 - The game loads a ring of regions round the plane and drops far ones (`app/stream.ts`, sizes in `config/map.ts`); the debug panel can shrink the ring. Free look past it shows flat sea.
 - Warp (`tools/map/warp.ts`, `place.ts`): city rings add where they overlap; New York has its own scale and ring, Boston an oval power curve, two bands of land shift everything past Philadelphia (`scales.json` `slabs`), and Manhattan is a stamp (`places.json` `stamps`). Baltimore is a small city drawn in `districts.json` under DC. Round New York and Boston the build moves highways off the drawn water, keeps short wet crossings as bridges and cuts long ones and tunnels (`tools/build-map.mjs`).
 - Scales (`config/scales.ts`): distance 1:25, height 1:5, airports 1:2, buildings plan 1:2.5 and height 1:3.

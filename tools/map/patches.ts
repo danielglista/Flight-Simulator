@@ -1,3 +1,4 @@
+import type { CellCache } from './cache';
 import { boundsOf, type BoxKm, type Placement } from './place';
 import { buildSkeleton, DEFAULT_TERRAIN, type BuildWindow, type Skeleton, type SkeletonInput, type TerrainConfig } from './skeleton';
 import type { GridSettings } from './types';
@@ -39,14 +40,23 @@ export interface Patch extends PatchSpec {
 export interface Built {
   readonly base: Skeleton;
   readonly patches: readonly Patch[];
+  /** Per grid ("base" and each patch id): whether its cell positions came from the cache. Empty without a cache. */
+  readonly cacheHits: Readonly<Record<string, boolean>>;
 }
 
-/** The coarse base grid for the whole map plus a finer patch for every airport and city core. */
-export function buildWithPatches(input: SkeletonInput, grid: GridSettings, cfg: TerrainConfig = DEFAULT_TERRAIN): Built {
-  const base = buildSkeleton(input, { ...cfg, cellM: grid.baseCellM });
+/** The coarse base grid for the whole map plus a finer patch for every airport and city core. `cache` keeps each grid's real cell positions between builds. */
+export function buildWithPatches(input: SkeletonInput, grid: GridSettings, cfg: TerrainConfig = DEFAULT_TERRAIN, cache?: (name: string) => CellCache): Built {
+  const cacheHits: Record<string, boolean> = {};
+  const run = (name: string, c: TerrainConfig, win?: BuildWindow): Skeleton => {
+    const cc = cache?.(name);
+    const sk = buildSkeleton(input, c, win, cc);
+    if (cc) cacheHits[name] = cc.hit === true;
+    return sk;
+  };
+  const base = run('base', { ...cfg, cellM: grid.baseCellM });
   const patches = planPatches(input.placement, grid).map((spec) => ({
     ...spec,
-    skeleton: buildSkeleton(input, { ...cfg, cellM: grid.patchCellM }, spec.window),
+    skeleton: run(spec.id, { ...cfg, cellM: grid.patchCellM }, spec.window),
   }));
-  return { base, patches };
+  return { base, patches, cacheHits };
 }

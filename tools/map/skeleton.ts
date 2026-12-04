@@ -1,4 +1,5 @@
-import { createGrid, type WorldGrid } from '../../src/sim/world/grid';
+import { gridKey, type CellCache } from './cache';
+import { createGrid,type WorldGrid } from '../../src/sim/world/grid';
 import { Terrain } from '../../src/sim/world/terrain';
 import { fillRings, strokePolyline, type CellPoint } from './fill';
 import { districtCode, paintDistricts } from './districts';
@@ -145,7 +146,7 @@ export interface BuildWindow {
   readonly height: number;
 }
 
-export function buildSkeleton(input: SkeletonInput, cfg: TerrainConfig = DEFAULT_TERRAIN, win?: BuildWindow): Skeleton {
+export function buildSkeleton(input: SkeletonInput, cfg: TerrainConfig = DEFAULT_TERRAIN, win?: BuildWindow, cache?: CellCache): Skeleton {
   const { placement, box } = input;
   const cellKm = cfg.cellM / 1000;
   const cellsOf = (m: number): number => Math.max(1, Math.round(m / cfg.cellM));
@@ -187,15 +188,21 @@ export function buildSkeleton(input: SkeletonInput, cfg: TerrainConfig = DEFAULT
   };
 
   // 0. Real position of every cell center.
-  const rx = new Float64Array(cols * rows);
-  const ry = new Float64Array(cols * rows);
-  for (let r = 0; r < rows; r++) {
-    const wy = bottom + (r + 0.5) * cellKm;
-    for (let c = 0; c < cols; c++) {
-      const p = field.toReal(left + (c + 0.5) * cellKm, wy);
-      rx[r * cols + c] = p.x;
-      ry[r * cols + c] = p.y;
+  const key = gridKey(left, bottom, cols, rows, cfg.cellM);
+  const cached = cache ? cache.read(key, cols * rows) : null;
+  if (cache) cache.hit = cached !== null;
+  const rx = cached ? cached.rx : new Float64Array(cols * rows);
+  const ry = cached ? cached.ry : new Float64Array(cols * rows);
+  if (!cached) {
+    for (let r = 0; r < rows; r++) {
+      const wy = bottom + (r + 0.5) * cellKm;
+      for (let c = 0; c < cols; c++) {
+        const p = field.toReal(left + (c + 0.5) * cellKm, wy);
+        rx[r * cols + c] = p.x;
+        ry[r * cols + c] = p.y;
+      }
     }
+    if (cache) cache.write(key, rx, ry);
   }
 
   // 1. Land mask from the vector coast. Inside authored regions it is all land, then tidal authored water is cut out as sea.

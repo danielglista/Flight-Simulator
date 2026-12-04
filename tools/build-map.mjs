@@ -1,4 +1,4 @@
-// node tools/build-map.mjs [geoDistance] [baseCellM] [patchCellM]  -> tools/out/mid-atlantic-1-<geo>/ (an index and one
+// node tools/build-map.mjs [geoDistance] [baseCellM] [patchCellM] [--no-cache]  -> tools/out/mid-atlantic-1-<geo>/ (an index and one
 // file per region and patch), also written to public/maps/mid-atlantic/ at the scales in scales.json; a shaded preview
 // PNG and a guardrail report.
 // Needs tools/raw/ne_10m_*.geojson and tools/raw/etopo_<col>_<row>.tile (see data/map/SOURCES.md).
@@ -8,11 +8,20 @@ import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { runnerImport } from 'vite';
 import { encodePng } from './png.mjs';
+import { cacheKey, cellStore } from './cache.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const raw = join(root, 'tools', 'raw');
 const outDir = join(root, 'tools', 'out');
 const readJson = (p) => JSON.parse(readFileSync(join(root, p), 'utf8'));
+// Per-stage timing: each lap prints the seconds since the previous one.
+const timeStart = Date.now();
+let timeLast = timeStart;
+const lap = (name) => {
+  const now = Date.now();
+  console.log(`  [time] ${name}: ${((now - timeLast) / 1000).toFixed(1)} s`);
+  timeLast = now;
+};
 const load = async (p) => (await runnerImport(join(root, p))).module;
 
 const { validateScales, validatePlaces, validateWater, validateDistricts, validateRoads, validateLandmarks, validateTowns, validateKit } = await load('tools/map/validate.ts');
@@ -37,7 +46,9 @@ const { splitMap } = await load('tools/map/split.ts');
 const { midAtlanticAirports } = await load('src/sim/world/midAtlantic.ts');
 const { withAirports } = await load('src/sim/world/placeAirports.ts');
 
-const geo = Number(process.argv[2] ?? 25);
+lap('load modules');
+const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const geo = Number(args[0] ?? 25);
 
 const sf = validateScales(readJson('data/map/scales.json'));
 const places = validatePlaces(readJson('data/map/places.json'));
@@ -48,7 +59,7 @@ const landmarksFile = validateLandmarks(readJson('data/map/landmarks.json'), pla
 const towns = validateTowns(readJson('data/map/towns.json'));
 const kit = validateKit(readJson('data/map/kit.json'));
 const scales = { ...sf.scales, geoDistance: geo };
-const grid = { ...sf.grid, baseCellM: Number(process.argv[3] ?? sf.grid.baseCellM), patchCellM: Number(process.argv[4] ?? sf.grid.patchCellM) };
+const grid = { ...sf.grid, baseCellM: Number(args[1] ?? sf.grid.baseCellM), patchCellM: Number(args[2] ?? sf.grid.patchCellM) };
 const tag = `1-${geo}`;
 
 const roadsConfig = validateRoads(readJson('data/map/roads.json'));
@@ -108,16 +119,25 @@ for (const ty of TY) {
 const step = 1 / 60;
 const elev = { cols, rows: rowsN, data, west: -180 + (TX[0] * TILE) * step, north: 90 - (TY[0] * TILE) * step, step };
 const elevationAt = (lat, lon) => sampleElevation(elev, lat, lon);
+lap('read inputs');
 
 // ---- build ----
 const t0 = Date.now();
 const placement = placeAll(scales, sf.box, sf.warp, places);
+lap('place (warp)');
 for (const st of placement.field.stamps) {
   const asked = places.airports.find((a) => a.id === st.id)?.stampFadeKm;
   console.log(`stamp ${st.id}: land bends to meet it over ${st.fadeKm.toFixed(2)} km world${asked !== undefined && st.fadeKm > asked + 1e-9 ? ` (lengthened from ${asked} so it does not fold)` : ''}`);
 }
-const built = buildWithPatches({ placement, box: sf.box, land, lakes, rivers, elevationAt, water, districts, towns }, grid);
+// Cell positions (the slow warp inverse) are cached while the warp inputs stay the same; --no-cache skips it.
+const fileBytes = (p) => readFileSync(join(root, p));
+const cache = process.argv.includes('--no-cache')
+  ? undefined
+  : cellStore(join(outDir, 'cache'), cacheKey([fileBytes('data/map/scales.json'), fileBytes('data/map/places.json'), JSON.stringify(sf.box), JSON.stringify(sf.warp), ...['warp', 'stamp', 'place'].map((f) => fileBytes(`tools/map/${f}.ts`)), geo]));
+const built = buildWithPatches({ placement, box: sf.box, land, lakes, rivers, elevationAt, water, districts, towns }, grid, undefined, cache);
 const sk = built.base;
+const hits = Object.entries(built.cacheHits);
+lap(`terrain grids (base + patches)${cache ? `, cache hit ${hits.filter(([, h]) => h).length} of ${hits.length}${hits.some(([, h]) => !h) ? ` (miss: ${hits.filter(([, h]) => !h).map(([n]) => n).join(', ')})` : ''}` : ', no cache'}`);
 const results = runGuardrails(sk, placement, scales.altitude, checks);
 // Airports are checked again on their fine patch, where the ground is exact.
 for (const p of built.patches) {
@@ -127,6 +147,7 @@ for (const p of built.patches) {
     if (r.name === `${p.id} dry` || r.name === `${p.id} flat`) results.push({ ...r, name: `${r.name} (${grid.patchCellM} m patch)` });
   }
 }
+lap('guardrails');
 console.log(`1:${geo}: base ${sk.grid.cols} x ${sk.grid.rows} cells at ${grid.baseCellM} m, plus ${built.patches.length} patches at ${grid.patchCellM} m, built in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const p of built.patches) console.log(`  patch ${p.id} (${p.kind}): ${p.skeleton.grid.cols} x ${p.skeleton.grid.rows} cells`);
 
@@ -209,9 +230,11 @@ const fitted = joinLines(roadLines.filter((l) => !isTunnel(l.name))).flatMap((l)
   return lines.map((line) => ({ name: l.name, line: line.map(([x, y]) => nyLonLat(x, y)) }));
 });
 console.log(`roads fitted to the coast: ${droppedCrossings} long crossings cut`);
+lap('roads: fit to coast');
 const roads = buildRoads({ lines: fitted, config: roadsConfig, toWorld: (x, y) => placement.field.toWorld(x, y), originKm: sk.originKm, width: sk.grid.cols * sk.grid.cellSize, height: sk.grid.rows * sk.grid.cellSize, wet, avoid: placement.airports.map((a) =>
   growConvex(a.outline.map((v) => ({ x: (v.x - sk.originKm.x) * 1000, y: (v.y - sk.originKm.y) * 1000 })), 20), // clear of the outline, world m
 ) });
+lap('roads: build');
 const bridges = roads.filter((r) => r.bridge);
 console.log(`roads: ${roads.length} pieces, ${roads.reduce((n, r) => n + r.points.length / 2, 0)} points, ${bridges.length} over water`);
 for (const r of bridges.filter((b) => roadLength(b) > 300).sort((a, b) => roadLength(b) - roadLength(a))) {
@@ -263,7 +286,9 @@ const landmarks = buildLandmarks(landmarksFile, (lat, lon) => {
   const w = placement.field.toWorld(r.x, r.y);
   return { x: (w.x - sk.originKm.x) * 1000, y: (w.y - sk.originKm.y) * 1000 };
 }, scales.buildingHeight);
+lap('landmarks, road lines');
 const city = generateBuildings({ blocked: landmarkClear(landmarksFile, landmarks), districts, styles: districtTypes, ringWorld, code: codeAt, ground: groundWorld, roadDistance: createRoadDistance(roads, halfRoad), heightScale: scales.buildingHeight, seed: 20260101 });
+lap('city buildings');
 // Town houses (E6B) are generated on their own, so editing a town never reshuffles a city.
 const townDistricts = towns.map(townArea);
 const townRings = new Map(towns.map((t, i) => [townDistricts[i].id, townRing(t, placement.field).map((p) => [(p.x - sk.originKm.x) * 1000, (p.y - sk.originKm.y) * 1000])]));
@@ -281,6 +306,7 @@ const kitPlaced = towns.flatMap((t, i) => placeKit(t, kit, landmarksFile.footpri
 const townPieces = kitLandmarks(kitPlaced, kit, landmarksFile.footprintScale, scales.buildingHeight);
 console.log(`town pieces: ${townPieces.length}`);
 const village = generateBuildings({ blocked: kitClear(kitPlaced, kit, landmarksFile.footprintScale), districts: townDistricts, styles: districtTypes, ringWorld: (d) => townRings.get(d.id), code: codeAt, ground: groundWorld, roadDistance: townRoadDistance, heightScale: scales.buildingHeight, seed: 20260101 });
+lap('towns (kit + houses)');
 const buildings = [...city.buildings, ...village.buildings];
 console.log(`buildings: ${buildings.length}`);
 const townHouses = towns.map((t, i) => {
@@ -328,6 +354,7 @@ for (const [i, l] of landmarks.entries()) {
   results.push({ name: `landmark ${l.id} on land`, level: wet(l.x, l.y) ? 'fail' : 'ok', message: `at ${Math.round(l.x)},${Math.round(l.y)}, ${wet(l.x, l.y) ? 'in water' : 'dry'}` });
 }
 
+lap('density report, landmark checks');
 mkdirSync(outDir, { recursive: true });
 const img = renderTerrain(sk, placement, scales.altitude, roads, buildings);
 writeFileSync(join(outDir, `terrain-${tag}.png`), encodePng(img.width, img.height, img.data));
@@ -359,6 +386,7 @@ for (const [name, skel] of [['base', sk], ['patch', dcaPatch.skeleton]]) {
   writeFileSync(join(outDir, `crop-dc-${tag}.png`), encodePng(layered.width, layered.height, layered.data));
 }
 
+lap('preview PNGs');
 // Every airport must sit dry and level on the ground as built. The game does not check: it never has the whole map.
 const whole = { ...ground, airports: [], roads, buildings, landmarks: [...landmarks, ...townPieces] };
 try {
@@ -368,7 +396,9 @@ try {
   results.push({ name: 'airports fit the map', level: 'fail', message: error.message });
 }
 
+lap('airports fit');
 const files = splitMap({ index: { scales: { altitude: scales.altitude, geoDistance: geo }, buildingHeightScale: scales.buildingHeight, airports }, grid: whole });
+lap('split into region files');
 const write = (dir) => {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
@@ -381,6 +411,8 @@ if (geo === sf.scales.geoDistance && grid.baseCellM === sf.grid.baseCellM && gri
   console.log(`wrote public/maps/mid-atlantic/ (${files.size} files)`);
 }
 writeFileSync(join(outDir, `guardrails-${tag}.json`), JSON.stringify(results, null, 2) + '\n');
+lap('write files');
+console.log(`  [time] total: ${((Date.now() - timeStart) / 1000).toFixed(1)} s`);
 
 let bad = 0;
 for (const r of results) {
